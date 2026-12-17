@@ -1,36 +1,32 @@
 # NSE Portfolio
 
-A simple NSE-only portfolio tracker. Each user registers with an email ID and password; Supabase Auth and Postgres row-level security keep holdings private per user. Search suggestions come from Yahoo Finance and show NSE equities only. A selected symbol is stored with its `.NS` suffix, and NSE quotes come from the unofficial Yahoo Finance chart endpoint through `api/quote.js`. Existing symbol-only holdings remain until edited. Prices refresh on load and every minute while the app is open. Delays and rate limits are possible; do not use for trading decisions.
+A single-user NSE portfolio tracker. Holdings, sales and daily value samples are stored as one JSON file in a private GitHub repository, so the data is the owner's own and nothing depends on a database that can pause. A passcode unlocks the app. Prices come from Yahoo Finance through a server-side proxy.
 
-## Supabase setup
+## How it works
 
-A free project has been created at https://supabase.com/dashboard/project/xdvslpecgqcsulaewrlh under Het Tejani. Its generated database password is saved in the owner’s Vault, never in this repository.
+- **Data store:** `het7tejani/data`, file `nse-portfolio/state.json` (override with `DATA_REPO`, `DATA_PATH`, `DATA_BRANCH`). The Vercel functions read and write it through the GitHub contents API using `GITHUB_TOKEN`. Writes carry the file sha, so a second writer gets a retry instead of overwriting the first.
+- **Passcode:** stored only as a salted scrypt hash (`scrypt$N$r$p$salt$hash`) inside that JSON file, never in this repository and never in the browser. Unlocking sets an HttpOnly, Secure, SameSite=Lax cookie signed with a key derived from the hash, valid for 30 days. Changing the passcode signs every device out. Five wrong attempts lock sign-in for 15 minutes.
+- **No per-user accounts:** this is a single portfolio with one passcode, by design.
 
-The `holdings` table and four per-owner row-level security policies are installed and verified. Email/password signup and email confirmation are enabled.
+## Endpoints
 
-After your Vercel deployment, go to Authentication > URL Configuration and set Site URL to your deployed Vercel URL. Add the exact deployed origin to Redirect URLs. This makes confirmation links return to the app. The default is currently localhost and must be replaced.
-The project URL and browser-safe **publishable** key are preset as defaults in `api/config.js`. No service-role or secret key is used.
+- `POST /api/auth` — `{action: "setup" | "login" | "logout", passcode}`. `setup` works only while no passcode exists.
+- `GET /api/auth` — `{configured, hasPasscode, authenticated}` so the page knows whether to ask for a new passcode or the existing one.
+- `GET /api/state` — holdings, sales, snapshots. Needs the session cookie.
+- `POST /api/state` — `{op: "add" | "edit" | "delete" | "sell" | "snapshot", ...}`. Needs the session cookie.
+- `GET /api/quote?symbols=A.NS,B.NS` — Yahoo Finance chart endpoint via `query1` then `query2`, 60-second cache in the function plus 60 seconds at the Vercel edge, 15-minute stale fallback when Yahoo fails. Unofficial, no API key, can throttle.
+- `GET /api/search?q=...` and `GET /api/sector?symbols=...` — Yahoo search metadata, NSE equities only.
 
-## Vercel deployment
+## Deploying
 
-Import this repository into Vercel (Framework Preset: Other; Root Directory: `./`). Leave Build Command and Output Directory empty. No environment variables are needed because the public project URL and publishable key are defaults in `api/config.js`. You may override them using `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` if moving to another project. Deploy, then test registering two separate users and verify each sees only its own holdings. GitHub changes deploy automatically after import.
+1. Vercel project → Settings → Environment Variables → add `GITHUB_TOKEN`: a fine-grained token with **Contents: read and write** on `het7tejani/data` only. Redeploy.
+2. Open the site and set a passcode of at least 8 characters. That writes the hash into the data file and unlocks the app.
 
-`api/config.js` makes only the public URL and publishable key available to the browser. `api/quote.js` proxies prices. No paid API key or other environment variable is needed. The app never falls back to unprotected local storage.
+Without `GITHUB_TOKEN` the page says so plainly instead of failing at the form.
 
-## Updating existing installations
+## Notes
 
-Before users add stocks with the new picker, run this once in the Supabase SQL Editor to allow full NSE tickers:
-
-```sql
-alter table public.holdings drop constraint if exists holdings_symbol_check;
-alter table public.holdings add constraint holdings_symbol_check check (symbol ~ '^[A-Z0-9][A-Z0-9&-]{0,19}(\.NS)?$');
-```
-
-Older holdings are never remapped automatically; edit an invalid ticker with the picker. This migration is already installed on the supplied project.
-
-
-## Portfolio history migration
-
-The supplied Supabase project already has owner-isolated `sales` and `portfolio_snapshots` tables and the atomic `sell_holding` function. For another Supabase project, install these tables and function with equivalent owner-only RLS before deploying this version. The function source is in `remaining-migration.sql` (the supplied project has already run it). Sales cannot exceed the held quantity and are recorded with the cost basis at the time of sale. The function takes both the inventory change and sale in one transaction. Partial sells keep the remaining quantity at its original per-share buy price. The sales table does not allow direct INSERT from clients, so all writes use a SECURITY DEFINER function with owner checks.
-
-Sector labels are best-effort Yahoo Finance search metadata; unmatched tickers display `Unclassified`. Breakdown percentages use invested value, while current values show priced holdings. The chart accumulates at most one sampled value per trading day when the app is open during market hours and all holdings have current-day quotes; it cannot reconstruct values before this feature was installed or while the app is closed. It shows sampled portfolio value, not a closing price or trade-adjusted return. The quote UI updates without a page reload every 60 seconds while the tab is visible and the weekday NSE window (09:15-15:30 IST) is open; exchange holidays are not known to this clock, so a market-closed holiday still yields last available quotes. Outside that window, there is no polling; the latest close remains visible.
+- Symbols must be NSE tickers with the `.NS` suffix, chosen through search. NSE renames tickers over time (TATAMOTORS became TMPV, ZOMATO became ETERNAL), so an old symbol shows a price error until it is re-added.
+- Sector labels are best-effort Yahoo metadata; unmatched tickers show `Unclassified`.
+- The value chart samples one point per trading day while the app is open during market hours. It is not a closing price and not a trade-adjusted return.
+- Quotes are marked delayed in the interface. Yahoo does not publish a delay figure for NSE in its response, so treat the prices as indicative, not for trading.
