@@ -19,7 +19,7 @@ A single-user NSE portfolio tracker. Holdings, sales and daily value samples are
 
 ## Deploying
 
-1. Vercel project → Settings → Environment Variables → add `GITHUB_TOKEN`: a fine-grained token with **Contents: read and write** on `het7tejani/data` only. Redeploy.
+1. Vercel project → Settings → Environment Variables → add `GITHUB_TOKEN`: a fine-grained token with **Contents: read and write** on `het7tejani/data` only. Redeploy. The production project has this set as a Secret; any change to it needs a new deployment to take effect.
 2. Open the site and set a passcode of at least 8 characters. That writes the hash into the data file and unlocks the app.
 
 Without `GITHUB_TOKEN` the page says so plainly instead of failing at the form.
