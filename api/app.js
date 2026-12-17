@@ -51,14 +51,28 @@ function emptyState() {
   return { version: 1, passcodeHash: '', holdings: [], sales: [], snapshots: [], failedAttempts: 0, lockedUntil: 0, updatedAt: null };
 }
 
+function tokenProblem(status) {
+  const error = status === 401
+    ? new Error('The GitHub token is expired or was revoked. Create a new fine-grained token with Contents read and write on ' + REPO + ' and update GITHUB_TOKEN in Vercel.')
+    : new Error('The GitHub token cannot see ' + REPO + '. Check that the token lists that repository with Contents read and write.');
+  error.code = 'TOKEN';
+  error.status = 502;
+  return error;
+}
+
+async function repoReachable() {
+  const response = await github(`/repos/${REPO}`);
+  return response.ok;
+}
+
 async function readState() {
   const response = await github(`/repos/${REPO}/contents/${FILE}?ref=${BRANCH}`);
-  if (response.status === 404) return { state: emptyState(), sha: null };
-  if (response.status === 401 || response.status === 403) {
-    const error = new Error(`The GitHub token cannot read ${REPO}. Give it Contents read and write on that repository.`);
-    error.code = 'TOKEN';
-    error.status = 502;
-    throw error;
+  if (response.status === 401 || response.status === 403) throw tokenProblem(response.status);
+  if (response.status === 404) {
+    // A missing file is normal on first run, but a private repo the token cannot
+    // see also answers 404. Tell those apart instead of pretending it is empty.
+    if (await repoReachable()) return { state: emptyState(), sha: null };
+    throw tokenProblem(404);
   }
   if (!response.ok) throw Object.assign(new Error(`GitHub read failed (${response.status})`), { status: 502 });
   const body = await response.json();
