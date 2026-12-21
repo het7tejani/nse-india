@@ -182,14 +182,12 @@ async function loadUsers() {
 
 function portfolioShape(data) {
  const state = data && typeof data === 'object' ? data : {};
- const members = Array.isArray(state.members) ? state.members : [];
- if (!members.length) members.push({ id: crypto.randomUUID(), name: 'Me', createdAt: new Date().toISOString() });
- const fallback = members[0].id;
+ const members = Array.isArray(state.members) ? state.members.filter(m => m && m.id) : [];
  const holdings = (Array.isArray(state.holdings) ? state.holdings : []).map(h => Object.assign({}, h, {
- memberId: members.some(m => m.id === h.memberId) ? h.memberId : fallback
+ memberId: members.some(m => m.id === h.memberId) ? h.memberId : ''
  }));
  const sales = (Array.isArray(state.sales) ? state.sales : []).map(s => Object.assign({}, s, {
- memberId: members.some(m => m.id === s.memberId) ? s.memberId : fallback
+ memberId: members.some(m => m.id === s.memberId) ? s.memberId : ''
  }));
  return {
  version: 3,
@@ -200,8 +198,9 @@ function portfolioShape(data) {
  };
 }
 
-function emptyPortfolio(memberName) {
- return portfolioShape({ members: [{ id: crypto.randomUUID(), name: memberName, createdAt: new Date().toISOString() }] });
+// A new account starts completely empty: no people, no holdings, no history.
+function emptyPortfolio() {
+ return { version: 3, members: [], holdings: [], sales: [], snapshots: [] };
 }
 
 function userPath(id) {
@@ -350,14 +349,15 @@ async function signup(req, res, body) {
  const ownerEmails = config.legacyOwnerEmails.map(value => String(value).toLowerCase());
  const shouldClaim = !config.legacy && ownerEmails.includes(email);
 
- let portfolio = emptyPortfolio(name);
+ let portfolio = emptyPortfolio();
  if (shouldClaim) {
  const { data } = await readJson(LEGACY_PATH);
  if (data) {
  const legacy = portfolioShape(data);
- portfolio = emptyPortfolio(name);
- portfolio.holdings = (legacy.holdings || []).map(h => Object.assign({}, h, { memberId: portfolio.members[0].id }));
- portfolio.sales = (legacy.sales || []).map(s => Object.assign({}, s, { memberId: portfolio.members[0].id }));
+ const member = { id: crypto.randomUUID(), name, createdAt: new Date().toISOString() };
+ portfolio.members = [member];
+ portfolio.holdings = (legacy.holdings || []).map(h => Object.assign({}, h, { memberId: member.id }));
+ portfolio.sales = (legacy.sales || []).map(s => Object.assign({}, s, { memberId: member.id }));
  portfolio.snapshots = legacy.snapshots || [];
  }
  }
@@ -491,7 +491,8 @@ module.exports = async (req, res) => {
  }
 
  if (action === 'add') {
- const member = memberById(body.memberId) || members[0];
+ const member = memberById(body.memberId);
+ if (!member) throw bad('Choose which person this holding belongs to.');
  const symbol = String(body.symbol || '').toUpperCase().trim();
  const quantity = positive(body.quantity);
  const buyPrice = positive(body.buyPrice);
