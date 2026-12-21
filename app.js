@@ -110,7 +110,7 @@ $('signOut').onclick=async()=>{try{await api('/api/app',{method:'POST',body:JSON
 // ---------- rendering ----------
 function memberName(id){const m=members.find(x=>x.id===id);return m?m.name:'—'}
 function setValue(id,value,kind){const el=$(id);if(!el)return;el.textContent=value;el.classList.toggle('positive',kind>0);el.classList.toggle('negative',kind<0)}
-function cell(text,className){const c=document.createElement('td');c.textContent=text;if(className)c.className=className;return c}
+function cell(text,className,label){const c=document.createElement('td');c.textContent=text;if(className)c.className=className;if(label)c.dataset.label=label;return c}
 function totals(rows){
  let invested=0,current=0,day=0,priced=0,dayCount=0;
  for(const h of rows){invested+=h.quantity*h.buyPrice;const q=quotes[h.symbol];if(q&&Number.isFinite(q.price)){current+=h.quantity*q.price;priced++;if(q.previousClose){day+=h.quantity*(q.price-q.previousClose);dayCount++}}}
@@ -151,16 +151,16 @@ function buildHoldingsTable(entries,showPerson){
   const sub=document.createElement('small');
   sub.textContent='NSE · '+(q?.stale?'Stale price':q?.asOf?new Date(q.asOf).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+' IST':q?.error||'Awaiting quote');
   name.append(sub);tr.append(name);
-  if(showPerson)tr.append(cell(memberName(h.memberId)));
-  tr.append(cell(String(h.quantity)));
-  tr.append(cell(fmt.format(h.buyPrice)));
-  tr.append(cell(valid?fmt.format(q.price):'—',valid?'strong':'error'));
-  tr.append(cell(change===null?'—':pct(change),change>0?'positive':change<0?'negative':''));
+  if(showPerson)tr.append(cell(memberName(h.memberId),'','Person'));
+  tr.append(cell(String(h.quantity),'','Qty'));
+  tr.append(cell(fmt.format(h.buyPrice),'','Buy price'));
+  tr.append(cell(valid?fmt.format(q.price):'—',valid?'strong error':'error','Current price'));
+  tr.append(cell(change===null?'—':pct(change),change>0?'positive':change<0?'negative':'','Day change'));
   const overall=valid?((q.price-h.buyPrice)/h.buyPrice*100):null;
-  tr.append(cell(overall===null?'—':pct(overall),overall>0?'positive':overall<0?'negative':''));
-  tr.append(cell(fmt.format(h.quantity*h.buyPrice)));
-  tr.append(cell(valid?fmt.format(h.quantity*q.price):'—','strong'));
-  tr.append(cell(pnl===null?'—':money(pnl),pnl>0?'positive':pnl<0?'negative':''));
+  tr.append(cell(overall===null?'—':pct(overall),overall>0?'positive':overall<0?'negative':'','Overall change'));
+  tr.append(cell(fmt.format(h.quantity*h.buyPrice),'','Invested'));
+  tr.append(cell(valid?fmt.format(h.quantity*q.price):'—','strong','Current value'));
+  tr.append(cell(pnl===null?'—':money(pnl),pnl>0?'positive':pnl<0?'negative':'','P&L'));
   const ac=document.createElement('td'),actions=document.createElement('div');actions.className='actions';
   const edit=document.createElement('button');edit.className='icon-btn';edit.textContent='Edit';edit.setAttribute('aria-label',`Edit ${h.symbol}`);edit.onclick=()=>open(i);
   const sell=document.createElement('button');sell.className='icon-btn';sell.textContent='Sell';sell.setAttribute('aria-label',`Sell ${h.symbol}`);sell.onclick=()=>openSell(i);
