@@ -640,14 +640,26 @@ function mapBrokerRows(rows,forced){
 }
 // A broker file often carries the company name instead of the ticker. Look the
 // name up on the same NSE search the app uses and keep the row if a quote exists.
-async function resolveByName(row){
+const NAME_NOISE=/\b(ltd|limited|pvt|private|india|corp|corporation|company|co|inc|plc|industries|enterprises|solutions|services|holdings|the)\b/gi;
+async function searchNseSymbol(query){
  try{
-  const response=await fetch('/api/search?q='+encodeURIComponent(row.rawSymbol));
+  const response=await fetch('/api/search?q='+encodeURIComponent(query));
   if(!response.ok)return '';
   const data=await response.json();
   const hit=(data.results||[]).find(result=>/\.NS$/.test(result.symbol||''));
   return hit?hit.symbol:'';
  }catch{return ''}
+}
+async function resolveByName(row){
+ const raw=String(row.rawSymbol||'').trim();
+ const cleaned=raw.replace(NAME_NOISE,' ').replace(/\s+/g,' ').trim();
+ const first=cleaned.split(' ')[0];
+ const tries=[raw,cleaned,first].filter((value,index,list)=>value&&list.indexOf(value)===index);
+ for(const query of tries){
+  const hit=await searchNseSymbol(query);
+  if(hit)return hit;
+ }
+ return '';
 }
 async function validateImportRows(rows){
  const symbols=[...new Set(rows.map(r=>r.symbol))];
