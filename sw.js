@@ -1,6 +1,6 @@
 // Cache only the static app shell. Quotes, search, configuration and all auth/data
 // requests always use the network; an offline shell never shows stale portfolio data.
-const CACHE_NAME = 'portfolio-shell-v1';
+const CACHE_NAME = 'portfolio-shell-v2';
 const SHELL_URL = new URL('/', self.registration.scope).href;
 const SHELL_ASSETS = [SHELL_URL, new URL('/manifest.json', self.registration.scope).href,
   new URL('/icon.svg', self.registration.scope).href];

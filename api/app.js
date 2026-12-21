@@ -1,354 +1,558 @@
-// One endpoint for the whole portfolio. The data lives as a single JSON file in
-// a private GitHub repo, so nothing depends on a database that can pause.
-//   GET  /api/app?status=1   -> {configured, hasPasscode, authenticated}
-//   GET  /api/app            -> holdings, sales, snapshots   (needs the cookie)
-//   POST /api/app            -> {action, ...}                (needs the cookie)
+// One endpoint for the whole portfolio. Data lives as JSON files in a private
+// GitHub repo, so nothing depends on a database that can pause.
+//
+//   nse-portfolio/config.json      session secret, sign-up gate, legacy-claim marker
+//   nse-portfolio/users.json       accounts: name, email, salted password hash
+//   nse-portfolio/users/<id>.json  one account's people, holdings, sales, snapshots
+//
+// Every account sees only its own file. Sign-up also needs the developer code,
+// which is stored here as a salted hash and never reaches the browser.
 const crypto = require('crypto');
 
 const API = process.env.GITHUB_API_BASE || 'https://api.github.com';
 const REPO = process.env.DATA_REPO || 'het7tejani/data';
-const FILE = process.env.DATA_PATH || 'nse-portfolio/state.json';
 const BRANCH = process.env.DATA_BRANCH || 'main';
+const CONFIG_PATH = process.env.CONFIG_PATH || 'nse-portfolio/config.json';
+const USERS_PATH = process.env.USERS_PATH || 'nse-portfolio/users.json';
+const USER_DIR = process.env.USER_DIR || 'nse-portfolio/users';
+const LEGACY_PATH = process.env.DATA_PATH || 'nse-portfolio/state.json';
 
 const SCRYPT = { N: 32768, r: 8, p: 1, keylen: 32, maxmem: 96 * 1024 * 1024 };
 const COOKIE = 'np_session';
 const MAX_AGE = 30 * 24 * 3600;
-const LOCK_AFTER = 5;
-const LOCK_MINUTES = 15;
 const SYMBOL = /^[A-Z0-9][A-Z0-9&-]{0,19}(\.NS)?$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 function configured() {
-  return Boolean(process.env.GITHUB_TOKEN || process.env.GITHUB_PAT);
+ return Boolean(process.env.GITHUB_TOKEN || process.env.GITHUB_PAT);
 }
 
 function token() {
-  const value = process.env.GITHUB_TOKEN || process.env.GITHUB_PAT;
-  if (!value) {
-    const error = new Error('This app is not connected to its data store yet. Add GITHUB_TOKEN in the Vercel project settings and redeploy.');
-    error.code = 'NO_TOKEN';
-    error.status = 503;
-    throw error;
-  }
-  return value;
+ const value = process.env.GITHUB_TOKEN || process.env.GITHUB_PAT;
+ if (!value) {
+ const error = new Error('This app is not connected to its data store yet. Add GITHUB_TOKEN in the Vercel project settings and redeploy.');
+ error.code = 'NO_TOKEN';
+ error.status = 503;
+ throw error;
+ }
+ return value;
 }
 
 async function github(path, init) {
-  const options = init || {};
-  return fetch(API + path, {
-    method: options.method || 'GET',
-    headers: Object.assign({
-      authorization: 'Bearer ' + token(),
-      accept: 'application/vnd.github+json',
-      'x-github-api-version': '2022-11-28',
-      'user-agent': 'nse-portfolio'
-    }, options.headers || {}),
-    body: options.body,
-    signal: AbortSignal.timeout(10000)
-  });
-}
-
-function emptyState() {
-  return { version: 1, passcodeHash: '', holdings: [], sales: [], snapshots: [], failedAttempts: 0, lockedUntil: 0, updatedAt: null };
+ const options = init || {};
+ return fetch(API + path, {
+ method: options.method || 'GET',
+ headers: Object.assign({
+ authorization: 'Bearer ' + token(),
+ accept: 'application/vnd.github+json',
+ 'x-github-api-version': '2022-11-28',
+ 'user-agent': 'nse-portfolio'
+ }, options.headers || {}),
+ body: options.body,
+ signal: AbortSignal.timeout(10000)
+ });
 }
 
 function tokenProblem(status) {
-  const error = status === 401
-    ? new Error('The GitHub token is expired or was revoked. Create a new fine-grained token with Contents read and write on ' + REPO + ' and update GITHUB_TOKEN in Vercel.')
-    : new Error('The GitHub token cannot see ' + REPO + '. Check that the token lists that repository with Contents read and write.');
-  error.code = 'TOKEN';
-  error.status = 502;
-  return error;
+ const error = status === 401
+ ? new Error('The GitHub token is expired or was revoked. Create a new fine-grained token with Contents read and write on ' + REPO + ' and update GITHUB_TOKEN in Vercel.')
+ : new Error('The GitHub token cannot see ' + REPO + '. Check that the token lists that repository with Contents read and write.');
+ error.code = 'TOKEN';
+ error.status = 502;
+ return error;
 }
 
 async function repoReachable() {
-  const response = await github(`/repos/${REPO}`);
-  return response.ok;
+ const response = await github(`/repos/${REPO}`);
+ return response.ok;
 }
 
-async function readState() {
-  const response = await github(`/repos/${REPO}/contents/${FILE}?ref=${BRANCH}`);
-  if (response.status === 401 || response.status === 403) throw tokenProblem(response.status);
-  if (response.status === 404) {
-    // A missing file is normal on first run, but a private repo the token cannot
-    // see also answers 404. Tell those apart instead of pretending it is empty.
-    if (await repoReachable()) return { state: emptyState(), sha: null };
-    throw tokenProblem(404);
-  }
-  if (!response.ok) throw Object.assign(new Error(`GitHub read failed (${response.status})`), { status: 502 });
-  const body = await response.json();
-  const text = Buffer.from(String(body.content || '').replace(/\s/g, ''), 'base64').toString('utf8');
-  let state = null;
-  try { state = JSON.parse(text); } catch { state = null; }
-  return { state: state && typeof state === 'object' ? Object.assign(emptyState(), state) : emptyState(), sha: body.sha };
+// Returns { data, sha }. data is null when the file does not exist yet.
+async function readJson(path) {
+ const response = await github(`/repos/${REPO}/contents/${path}?ref=${BRANCH}`);
+ if (response.status === 401 || response.status === 403) throw tokenProblem(response.status);
+ if (response.status === 404) {
+ if (await repoReachable()) return { data: null, sha: null };
+ throw tokenProblem(404);
+ }
+ if (!response.ok) throw Object.assign(new Error(`GitHub read failed (${response.status})`), { status: 502 });
+ const body = await response.json();
+ const text = Buffer.from(String(body.content || '').replace(/\s/g, ''), 'base64').toString('utf8');
+ let data = null;
+ try { data = JSON.parse(text); } catch { data = null; }
+ return { data: data && typeof data === 'object' ? data : null, sha: body.sha };
 }
 
-async function writeState(state, sha, message) {
-  state.updatedAt = new Date().toISOString();
-  const body = {
-    message: message || 'portfolio: update',
-    content: Buffer.from(JSON.stringify(state, null, 2) + '\n').toString('base64'),
-    branch: BRANCH
-  };
-  if (sha) body.sha = sha;
-  const response = await github(`/repos/${REPO}/contents/${FILE}`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  if (!response.ok) {
-    const error = new Error(`GitHub write failed (${response.status})`);
-    error.status = response.status === 409 || response.status === 422 ? 409 : 502;
-    throw error;
-  }
-  return response.json();
+async function writeJson(path, data, sha, message) {
+ data.updatedAt = new Date().toISOString();
+ const body = {
+ message: message || 'portfolio: update',
+ content: Buffer.from(JSON.stringify(data, null, 2) + '\n').toString('base64'),
+ branch: BRANCH
+ };
+ if (sha) body.sha = sha;
+ const response = await github(`/repos/${REPO}/contents/${path}`, {
+ method: 'PUT',
+ headers: { 'content-type': 'application/json' },
+ body: JSON.stringify(body)
+ });
+ if (!response.ok) {
+ const error = new Error(`GitHub write failed (${response.status})`);
+ error.status = response.status === 409 || response.status === 422 ? 409 : 502;
+ throw error;
+ }
+ return response.json();
 }
 
 // Read, change, write. If another write landed first the sha no longer matches,
 // so retry against the fresh copy instead of clobbering it.
-async function mutate(change, message) {
-  let lastError = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const { state, sha } = await readState();
-    const next = (await change(state)) || state;
-    try {
-      await writeState(next, sha, message);
-      return next;
-    } catch (error) {
-      lastError = error;
-      if (error.status !== 409) throw error;
-      await new Promise(done => setTimeout(done, 120 + attempt * 180));
-    }
-  }
-  throw lastError || new Error('The portfolio file kept changing. Try again.');
+async function mutateJson(path, change, message) {
+ let lastError = null;
+ for (let attempt = 0; attempt < 4; attempt++) {
+ const { data, sha } = await readJson(path);
+ const next = (await change(data)) || data;
+ try {
+ await writeJson(path, next, sha, message);
+ return next;
+ } catch (error) {
+ lastError = error;
+ if (error.status !== 409) throw error;
+ await new Promise(done => setTimeout(done, 120 + attempt * 180));
+ }
+ }
+ throw lastError || new Error('The portfolio file kept changing. Try again.');
 }
 
-function hashPasscode(passcode) {
-  const salt = crypto.randomBytes(16);
-  const hash = crypto.scryptSync(String(passcode).normalize('NFKC'), salt, SCRYPT.keylen, SCRYPT);
-  return ['scrypt', SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString('base64'), hash.toString('base64')].join('$');
+function hashSecret(value) {
+ const salt = crypto.randomBytes(16);
+ const hash = crypto.scryptSync(String(value).normalize('NFKC'), salt, SCRYPT.keylen, SCRYPT);
+ return ['scrypt', SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString('base64'), hash.toString('base64')].join('$');
 }
 
-function verifyPasscode(passcode, stored) {
-  const parts = String(stored || '').split('$');
-  if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
-  try {
-    const expected = Buffer.from(parts[5], 'base64');
-    const actual = crypto.scryptSync(String(passcode).normalize('NFKC'), Buffer.from(parts[4], 'base64'), expected.length, {
-      N: Number(parts[1]), r: Number(parts[2]), p: Number(parts[3]), maxmem: SCRYPT.maxmem
-    });
-    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
-  } catch { return false; }
+function verifySecret(value, stored) {
+ const parts = String(stored || '').split('$');
+ if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+ try {
+ const expected = Buffer.from(parts[5], 'base64');
+ const actual = crypto.scryptSync(String(value).normalize('NFKC'), Buffer.from(parts[4], 'base64'), expected.length, {
+ N: Number(parts[1]), r: Number(parts[2]), p: Number(parts[3]), maxmem: SCRYPT.maxmem
+ });
+ return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+ } catch { return false; }
 }
 
-// The signing key comes from the stored hash, so no extra secret is set anywhere.
-// Changing the passcode signs every device out.
-function sessionKey(stored) {
-  return crypto.createHmac('sha256', String(stored)).update('nse-portfolio-session-v1').digest();
+function configShape(data) {
+ const config = data && typeof data === 'object' ? data : {};
+ if (!config.version) config.version = 1;
+ if (!Array.isArray(config.legacyOwnerEmails)) config.legacyOwnerEmails = [];
+ if (config.legacy === undefined) config.legacy = null;
+ return config;
 }
 
-function issueCookie(stored) {
-  const expires = Date.now() + MAX_AGE * 1000;
-  const mac = crypto.createHmac('sha256', sessionKey(stored)).update(String(expires)).digest('base64url');
-  return `${COOKIE}=${expires}.${mac}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${MAX_AGE}`;
+// The session secret is created on first use and kept in the private data repo,
+// so no extra environment variable has to be set on Vercel.
+async function loadConfig(create) {
+ const { data } = await readJson(CONFIG_PATH);
+ if (data) {
+ const config = configShape(data);
+ if (config.sessionSecret) return config;
+ }
+ if (!create) {
+ const config = configShape(data);
+ config.sessionSecret = process.env.SESSION_SECRET || '';
+ return config;
+ }
+ const next = await mutateJson(CONFIG_PATH, current => {
+ const config = configShape(current);
+ if (!config.sessionSecret) config.sessionSecret = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('base64');
+ return config;
+ }, 'portfolio: initialise config');
+ return next;
+}
+
+function usersShape(data) {
+ const users = data && Array.isArray(data.users) ? data.users : [];
+ return { version: 2, users: users.filter(u => u && u.id && u.email) };
+}
+
+async function loadUsers() {
+ const { data } = await readJson(USERS_PATH);
+ return usersShape(data);
+}
+
+function portfolioShape(data) {
+ const state = data && typeof data === 'object' ? data : {};
+ const members = Array.isArray(state.members) ? state.members : [];
+ if (!members.length) members.push({ id: crypto.randomUUID(), name: 'Me', createdAt: new Date().toISOString() });
+ const fallback = members[0].id;
+ const holdings = (Array.isArray(state.holdings) ? state.holdings : []).map(h => Object.assign({}, h, {
+ memberId: members.some(m => m.id === h.memberId) ? h.memberId : fallback
+ }));
+ const sales = (Array.isArray(state.sales) ? state.sales : []).map(s => Object.assign({}, s, {
+ memberId: members.some(m => m.id === s.memberId) ? s.memberId : fallback
+ }));
+ return {
+ version: 3,
+ members,
+ holdings,
+ sales,
+ snapshots: Array.isArray(state.snapshots) ? state.snapshots : []
+ };
+}
+
+function emptyPortfolio(memberName) {
+ return portfolioShape({ members: [{ id: crypto.randomUUID(), name: memberName, createdAt: new Date().toISOString() }] });
+}
+
+function userPath(id) {
+ return `${USER_DIR}/${id}.json`;
+}
+
+function sessionKey(config) {
+ const secret = config.sessionSecret || process.env.SESSION_SECRET;
+ if (!secret) {
+ const error = new Error('The portfolio store is missing its session secret. Redeploy or set SESSION_SECRET in Vercel.');
+ error.status = 503;
+ throw error;
+ }
+ return crypto.createHmac('sha256', String(secret)).update('nse-portfolio-session-v2').digest();
+}
+
+function issueCookie(config, userId) {
+ const expires = Date.now() + MAX_AGE * 1000;
+ const mac = crypto.createHmac('sha256', sessionKey(config)).update(`${userId}.${expires}`).digest('base64url');
+ return `${COOKIE}=${userId}.${expires}.${mac}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${MAX_AGE}`;
 }
 
 function clearCookie() {
-  return `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+ return `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 }
 
-function signedIn(req, stored) {
-  if (!stored) return false;
-  const raw = String(req.headers?.cookie || '');
-  let value = '';
-  for (const part of raw.split(';')) {
-    const index = part.indexOf('=');
-    if (index > 0 && part.slice(0, index).trim() === COOKIE) value = part.slice(index + 1).trim();
-  }
-  if (!value) return false;
-  const [expires, mac] = value.split('.');
-  if (!expires || !mac || Number(expires) < Date.now()) return false;
-  const expected = crypto.createHmac('sha256', sessionKey(stored)).update(String(expires)).digest('base64url');
-  const a = Buffer.from(mac);
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+function readCookie(req) {
+ const raw = String(req.headers?.cookie || '');
+ for (const part of raw.split(';')) {
+ const index = part.indexOf('=');
+ if (index > 0 && part.slice(0, index).trim() === COOKIE) return part.slice(index + 1).trim();
+ }
+ return '';
+}
+
+// Returns the signed-in user id, or '' when the cookie is missing, expired or forged.
+function sessionUser(req, config) {
+ const value = readCookie(req);
+ if (!value) return '';
+ const [userId, expires, mac] = value.split('.');
+ if (!userId || !expires || !mac || Number(expires) < Date.now()) return '';
+ const expected = crypto.createHmac('sha256', sessionKey(config)).update(`${userId}.${expires}`).digest('base64url');
+ const a = Buffer.from(mac);
+ const b = Buffer.from(expected);
+ if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return '';
+ return userId;
 }
 
 function readBody(req) {
-  if (req.body && typeof req.body === 'object') return Promise.resolve(req.body);
-  if (typeof req.body === 'string') { try { return Promise.resolve(JSON.parse(req.body)); } catch { return Promise.resolve({}); } }
-  return new Promise(resolve => {
-    let data = '';
-    req.on('data', chunk => { data += chunk; if (data.length > 100000) data = data.slice(0, 100000); });
-    req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch { resolve({}); } });
-    req.on('error', () => resolve({}));
-  });
+ if (req.body && typeof req.body === 'object') return Promise.resolve(req.body);
+ if (typeof req.body === 'string') { try { return Promise.resolve(JSON.parse(req.body)); } catch { return Promise.resolve({}); } }
+ return new Promise(resolve => {
+ let data = '';
+ req.on('data', chunk => { data += chunk; if (data.length > 100000) data = data.slice(0, 100000); });
+ req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch { resolve({}); } });
+ req.on('error', () => resolve({}));
+ });
 }
 
 function positive(value) {
-  const number = Number(value);
-  return Number.isFinite(number) && number > 0 ? number : null;
-}
-
-function publicState(state) {
-  return {
-    holdings: (state.holdings || []).map(h => ({ id: h.id, symbol: h.symbol, name: h.name || '', quantity: h.quantity, buyPrice: h.buyPrice, createdAt: h.createdAt })),
-    sales: (state.sales || []).slice().sort((a, b) => String(b.sold_at).localeCompare(String(a.sold_at))),
-    snapshots: (state.snapshots || []).slice().sort((a, b) => String(a.day).localeCompare(String(b.day)))
-  };
+ const number = Number(value);
+ return Number.isFinite(number) && number > 0 ? number : null;
 }
 
 function bad(message, status) {
-  return Object.assign(new Error(message), { status: status || 400 });
+ return Object.assign(new Error(message), { status: status || 400 });
+}
+
+function publicUser(user) {
+ return { name: user.name || '', email: user.email || '' };
+}
+
+function publicState(portfolio) {
+ return {
+ members: portfolio.members.map(m => ({ id: m.id, name: m.name, createdAt: m.createdAt })),
+ holdings: portfolio.holdings.map(h => ({ id: h.id, memberId: h.memberId, symbol: h.symbol, name: h.name || '', quantity: h.quantity, buyPrice: h.buyPrice, createdAt: h.createdAt })),
+ sales: portfolio.sales.slice().sort((a, b) => String(b.sold_at).localeCompare(String(a.sold_at))),
+ snapshots: portfolio.snapshots.slice().sort((a, b) => String(a.day).localeCompare(String(b.day)))
+ };
+}
+
+// Sign-in throttling stays in memory: a warm serverless instance remembers it,
+// and it never writes a commit for a wrong password.
+const attempts = new Map();
+function tooMany(key, limit, windowMs) {
+ const now = Date.now();
+ const entry = attempts.get(key);
+ if (!entry || now - entry.first > windowMs) { attempts.set(key, { first: now, count: 0 }); return false; }
+ return entry.count >= limit;
+}
+function noteFailure(key) {
+ const entry = attempts.get(key);
+ if (entry) entry.count += 1;
+ else attempts.set(key, { first: Date.now(), count: 1 });
+}
+function clearFailures(key) { attempts.delete(key); }
+
+function clientKey(req) {
+ const forwarded = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+ return forwarded || String(req.socket?.remoteAddress || 'unknown');
+}
+
+function cleanName(value) {
+ return String(value || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+}
+
+async function signup(req, res, body) {
+ const name = cleanName(body.name);
+ const email = String(body.email || '').trim().toLowerCase();
+ const password = String(body.password || '');
+ const devCode = String(body.devCode || '').trim();
+
+ if (name.length < 1) return res.status(400).json({ error: 'Enter your name.' });
+ if (!EMAIL.test(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
+ if (password.length < 8) return res.status(400).json({ error: 'Use a password of at least 8 characters.' });
+
+ const gateKey = 'signup:' + clientKey(req);
+ if (tooMany(gateKey, 12, 60 * 60 * 1000)) return res.status(429).json({ error: 'Too many sign-up attempts. Try again later.' });
+
+ const config = await loadConfig(false);
+ const expected = process.env.SIGNUP_CODE ? null : config.signupCodeHash;
+ if (!process.env.SIGNUP_CODE && !expected) {
+ return res.status(503).json({ error: 'Sign-up is not open yet. Ask the owner for the developer code.', code: 'NO_SIGNUP_CODE' });
+ }
+ const codeOk = process.env.SIGNUP_CODE ? devCode === String(process.env.SIGNUP_CODE) : verifySecret(devCode, expected);
+ if (!codeOk) {
+ noteFailure(gateKey);
+ return res.status(403).json({ error: 'That developer code is not right.' });
+ }
+
+ const users = await loadUsers();
+ if (users.users.some(u => String(u.email).toLowerCase() === email)) {
+ return res.status(409).json({ error: 'An account with this email already exists. Sign in instead.' });
+ }
+
+ const user = {
+ id: crypto.randomUUID(),
+ name,
+ email,
+ passwordHash: hashSecret(password),
+ createdAt: new Date().toISOString()
+ };
+
+ // The first account that belongs to the owner claims the single-user portfolio
+ // this app stored before accounts existed. state.json itself is left untouched.
+ const ownerEmails = config.legacyOwnerEmails.map(value => String(value).toLowerCase());
+ const shouldClaim = !config.legacy && ownerEmails.includes(email);
+
+ let portfolio = emptyPortfolio(name);
+ if (shouldClaim) {
+ const { data } = await readJson(LEGACY_PATH);
+ if (data) {
+ const legacy = portfolioShape(data);
+ portfolio = emptyPortfolio(name);
+ portfolio.holdings = (legacy.holdings || []).map(h => Object.assign({}, h, { memberId: portfolio.members[0].id }));
+ portfolio.sales = (legacy.sales || []).map(s => Object.assign({}, s, { memberId: portfolio.members[0].id }));
+ portfolio.snapshots = legacy.snapshots || [];
+ }
+ }
+
+ await writeJson(userPath(user.id), portfolio, null, 'portfolio: create account');
+ await mutateJson(USERS_PATH, current => {
+ const next = usersShape(current);
+ if (next.users.some(u => String(u.email).toLowerCase() === email)) {
+ throw bad('An account with this email already exists. Sign in instead.', 409);
+ }
+ next.users.push(user);
+ return next;
+ }, 'portfolio: add account ' + email);
+
+ if (shouldClaim) {
+ await mutateJson(CONFIG_PATH, current => {
+ const next = configShape(current);
+ if (!next.legacy) next.legacy = { claimedBy: user.id, claimedAt: new Date().toISOString(), source: LEGACY_PATH };
+ return next;
+ }, 'portfolio: legacy portfolio claimed').catch(() => {});
+ }
+
+ res.setHeader('Set-Cookie', issueCookie(config, user.id));
+ return res.status(200).json({ ok: true, user: publicUser(user), legacyClaimed: shouldClaim });
+}
+
+async function login(req, res, body) {
+ const email = String(body.email || '').trim().toLowerCase();
+ const password = String(body.password || '');
+ if (!email || !password) return res.status(400).json({ error: 'Enter your email and password.' });
+
+ const key = 'login:' + email + ':' + clientKey(req);
+ if (tooMany(key, 8, 15 * 60 * 1000)) {
+ return res.status(429).json({ error: 'Too many wrong attempts. Try again in 15 minutes.' });
+ }
+
+ const users = await loadUsers();
+ const user = users.users.find(u => String(u.email).toLowerCase() === email);
+ if (!user || !verifySecret(password, user.passwordHash)) {
+ noteFailure(key);
+ return res.status(401).json({ error: 'That email and password do not match an account.' });
+ }
+ clearFailures(key);
+ const config = await loadConfig(false);
+ res.setHeader('Set-Cookie', issueCookie(config, user.id));
+ return res.status(200).json({ ok: true, user: publicUser(user) });
 }
 
 module.exports = async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
-  try {
-    const isConfigured = configured();
+ res.setHeader('Cache-Control', 'no-store');
+ try {
+ const isConfigured = configured();
 
-    if (req.method === 'GET') {
-      const statusOnly = String(req.query?.status || '') === '1';
-      if (!isConfigured) return res.status(200).json(statusOnly ? { configured: false, hasPasscode: false, authenticated: false } : { error: 'This app is not connected to its data store yet. Add GITHUB_TOKEN in the Vercel project settings and redeploy.', code: 'NO_TOKEN' });
-      const { state } = await readState();
-      if (statusOnly) {
-        return res.status(200).json({
-          configured: true,
-          hasPasscode: Boolean(state.passcodeHash),
-          authenticated: Boolean(state.passcodeHash) && signedIn(req, state.passcodeHash)
-        });
-      }
-      if (!state.passcodeHash) return res.status(409).json({ error: 'No passcode is set yet. Open the app and set one.', code: 'NO_PASSCODE' });
-      if (!signedIn(req, state.passcodeHash)) return res.status(401).json({ error: 'Locked. Enter your passcode again.', code: 'LOCKED' });
-      return res.status(200).json(publicState(state));
-    }
+ if (req.method === 'GET') {
+ const statusOnly = String(req.query?.status || '') === '1';
+ if (!isConfigured) {
+ return res.status(200).json(statusOnly ? { configured: false, signedIn: false, user: null } : { error: 'This app is not connected to its data store yet. Add GITHUB_TOKEN in the Vercel project settings and redeploy.', code: 'NO_TOKEN' });
+ }
+ if (statusOnly) {
+ const config = await loadConfig(false);
+ const userId = sessionUser(req, config);
+ if (!userId) return res.status(200).json({ configured: true, signedIn: false, user: null });
+ const users = await loadUsers();
+ const user = users.users.find(u => u.id === userId);
+ if (!user) return res.status(200).json({ configured: true, signedIn: false, user: null });
+ return res.status(200).json({ configured: true, signedIn: true, user: publicUser(user) });
+ }
 
-    if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+ const config = await loadConfig(false);
+ const userId = sessionUser(req, config);
+ if (!userId) return res.status(401).json({ error: 'Sign in to see your portfolio.', code: 'SIGNED_OUT' });
+ const { data } = await readJson(userPath(userId));
+ if (!data) return res.status(401).json({ error: 'Sign in again.', code: 'SIGNED_OUT' });
+ return res.status(200).json(publicState(portfolioShape(data)));
+ }
 
-    const body = await readBody(req);
-    const action = String(body.action || '');
+ if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-    if (action === 'logout') {
-      res.setHeader('Set-Cookie', clearCookie());
-      return res.status(200).json({ ok: true });
-    }
-    if (!isConfigured) {
-      return res.status(503).json({ error: 'This app is not connected to its data store yet. Add GITHUB_TOKEN in the Vercel project settings and redeploy.', code: 'NO_TOKEN' });
-    }
+ const body = await readBody(req);
+ const action = String(body.action || '');
 
-    if (action === 'setup' || action === 'login') {
-      const passcode = String(body.passcode || '');
-      if (passcode.length < 8) return res.status(400).json({ error: 'Use a passcode of at least 8 characters.' });
+ if (action === 'logout') {
+ res.setHeader('Set-Cookie', clearCookie());
+ return res.status(200).json({ ok: true });
+ }
+ if (!isConfigured) {
+ return res.status(503).json({ error: 'This app is not connected to its data store yet. Add GITHUB_TOKEN in the Vercel project settings and redeploy.', code: 'NO_TOKEN' });
+ }
 
-      if (action === 'setup') {
-        const { state } = await readState();
-        if (state.passcodeHash) return res.status(409).json({ error: 'A passcode is already set for this portfolio.' });
-        const stored = hashPasscode(passcode);
-        await mutate(current => {
-          if (current.passcodeHash) throw bad('A passcode is already set for this portfolio.', 409);
-          current.passcodeHash = stored;
-          current.failedAttempts = 0;
-          current.lockedUntil = 0;
-          return current;
-        }, 'portfolio: set passcode');
-        res.setHeader('Set-Cookie', issueCookie(stored));
-        return res.status(200).json({ ok: true, action: 'setup' });
-      }
+ if (action === 'signup') return await signup(req, res, body);
+ if (action === 'login') return await login(req, res, body);
 
-      const { state } = await readState();
-      if (!state.passcodeHash) return res.status(409).json({ error: 'No passcode is set yet. Set one first.', code: 'NO_PASSCODE' });
-      if (Number(state.lockedUntil) > Date.now()) {
-        const minutes = Math.ceil((Number(state.lockedUntil) - Date.now()) / 60000);
-        return res.status(429).json({ error: `Too many wrong attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.` });
-      }
-      if (!verifyPasscode(passcode, state.passcodeHash)) {
-        await mutate(current => {
-          const attempts = Number(current.failedAttempts || 0) + 1;
-          current.failedAttempts = attempts;
-          if (attempts >= LOCK_AFTER) { current.lockedUntil = Date.now() + LOCK_MINUTES * 60000; current.failedAttempts = 0; }
-          return current;
-        }, 'portfolio: failed passcode attempt').catch(() => {});
-        return res.status(401).json({ error: 'That passcode is not right.' });
-      }
-      if (Number(state.failedAttempts) || Number(state.lockedUntil)) {
-        await mutate(current => { current.failedAttempts = 0; current.lockedUntil = 0; return current; }, 'portfolio: clear attempts').catch(() => {});
-      }
-      res.setHeader('Set-Cookie', issueCookie(state.passcodeHash));
-      return res.status(200).json({ ok: true, action: 'login' });
-    }
+ const config = await loadConfig(false);
+ const userId = sessionUser(req, config);
+ if (!userId) return res.status(401).json({ error: 'Sign in to change your portfolio.', code: 'SIGNED_OUT' });
 
-    // Everything below changes or reads the portfolio and needs the cookie.
-    const { state } = await readState();
-    if (!state.passcodeHash) return res.status(409).json({ error: 'No passcode is set yet. Open the app and set one.', code: 'NO_PASSCODE' });
-    if (!signedIn(req, state.passcodeHash)) return res.status(401).json({ error: 'Locked. Enter your passcode again.', code: 'LOCKED' });
+ let message = 'portfolio: update';
+ const next = await mutateJson(userPath(userId), current => {
+ const portfolio = portfolioShape(current);
+ const members = portfolio.members;
+ const memberById = id => members.find(m => m.id === String(id || ''));
 
-    let message = 'portfolio: update';
-    const next = await mutate(current => {
-      current.holdings = Array.isArray(current.holdings) ? current.holdings : [];
-      current.sales = Array.isArray(current.sales) ? current.sales : [];
-      current.snapshots = Array.isArray(current.snapshots) ? current.snapshots : [];
+ if (action === 'addMember') {
+ const name = cleanName(body.name);
+ if (!name) throw bad('Enter a name for this person.');
+ if (members.some(m => m.name.toLowerCase() === name.toLowerCase())) throw bad('That person is already in your portfolio.', 409);
+ members.push({ id: crypto.randomUUID(), name, createdAt: new Date().toISOString() });
+ message = 'portfolio: add person ' + name;
+ return portfolio;
+ }
 
-      if (action === 'add') {
-        const symbol = String(body.symbol || '').toUpperCase().trim();
-        const quantity = positive(body.quantity);
-        const buyPrice = positive(body.buyPrice);
-        if (!SYMBOL.test(symbol)) throw bad('Enter a valid NSE symbol.');
-        if (!quantity || !buyPrice) throw bad('Enter a quantity and a buy price above zero.');
-        if (current.holdings.some(h => h.symbol === symbol)) throw bad('That symbol is already in your holdings.', 409);
-        current.holdings.push({ id: crypto.randomUUID(), symbol, name: String(body.name || '').slice(0, 80), quantity, buyPrice, createdAt: new Date().toISOString() });
-        message = 'portfolio: add ' + symbol;
-        return current;
-      }
+ if (action === 'renameMember') {
+ const member = memberById(body.memberId);
+ if (!member) throw bad('That person is no longer in your portfolio.', 404);
+ const name = cleanName(body.name);
+ if (!name) throw bad('Enter a name for this person.');
+ member.name = name;
+ message = 'portfolio: rename person ' + name;
+ return portfolio;
+ }
 
-      if (action === 'edit') {
-        const holding = current.holdings.find(h => h.id === String(body.id || ''));
-        if (!holding) throw bad('That holding is no longer in your portfolio.', 404);
-        const quantity = positive(body.quantity);
-        const buyPrice = positive(body.buyPrice);
-        if (!quantity || !buyPrice) throw bad('Enter a quantity and a buy price above zero.');
-        holding.quantity = quantity;
-        holding.buyPrice = buyPrice;
-        message = 'portfolio: edit ' + holding.symbol;
-        return current;
-      }
+ if (action === 'deleteMember') {
+ const member = memberById(body.memberId);
+ if (!member) throw bad('That person is no longer in your portfolio.', 404);
+ if (members.length < 2) throw bad('Keep at least one person in the portfolio.');
+ portfolio.holdings = portfolio.holdings.filter(h => h.memberId !== member.id);
+ portfolio.sales = portfolio.sales.filter(s => s.memberId !== member.id);
+ portfolio.members = members.filter(m => m.id !== member.id);
+ message = 'portfolio: delete person ' + member.name;
+ return portfolio;
+ }
 
-      if (action === 'delete') {
-        const index = current.holdings.findIndex(h => h.id === String(body.id || ''));
-        if (index < 0) throw bad('That holding is no longer in your portfolio.', 404);
-        const removed = current.holdings.splice(index, 1)[0];
-        message = 'portfolio: delete ' + removed.symbol;
-        return current;
-      }
+ if (action === 'add') {
+ const member = memberById(body.memberId) || members[0];
+ const symbol = String(body.symbol || '').toUpperCase().trim();
+ const quantity = positive(body.quantity);
+ const buyPrice = positive(body.buyPrice);
+ if (!SYMBOL.test(symbol)) throw bad('Enter a valid NSE symbol.');
+ if (!quantity || !buyPrice) throw bad('Enter a quantity and a buy price above zero.');
+ if (portfolio.holdings.some(h => h.symbol === symbol && h.memberId === member.id)) throw bad('That stock is already in ' + member.name + "'s holdings.", 409);
+ portfolio.holdings.push({ id: crypto.randomUUID(), memberId: member.id, symbol, name: String(body.name || '').slice(0, 80), quantity, buyPrice, createdAt: new Date().toISOString() });
+ message = 'portfolio: add ' + symbol + ' for ' + member.name;
+ return portfolio;
+ }
 
-      if (action === 'sell') {
-        const holding = current.holdings.find(h => h.id === String(body.id || ''));
-        if (!holding) throw bad('That holding is no longer in your portfolio.', 404);
-        const quantity = positive(body.quantity);
-        const price = positive(body.price);
-        if (!quantity || !price) throw bad('Enter a quantity and a sell price above zero.');
-        if (quantity > Number(holding.quantity)) throw bad('You cannot sell more than you hold.');
-        current.sales.push({ id: crypto.randomUUID(), symbol: holding.symbol, quantity, buy_price: Number(holding.buyPrice), sell_price: price, sold_at: new Date().toISOString() });
-        if (quantity === Number(holding.quantity)) current.holdings = current.holdings.filter(h => h.id !== holding.id);
-        else holding.quantity = Number(holding.quantity) - quantity;
-        message = 'portfolio: sell ' + holding.symbol;
-        return current;
-      }
+ if (action === 'edit') {
+ const holding = portfolio.holdings.find(h => h.id === String(body.id || ''));
+ if (!holding) throw bad('That holding is no longer in your portfolio.', 404);
+ const quantity = positive(body.quantity);
+ const buyPrice = positive(body.buyPrice);
+ if (!quantity || !buyPrice) throw bad('Enter a quantity and a buy price above zero.');
+ holding.quantity = quantity;
+ holding.buyPrice = buyPrice;
+ message = 'portfolio: edit ' + holding.symbol;
+ return portfolio;
+ }
 
-      if (action === 'snapshot') {
-        const day = String(body.day || '');
-        const value = positive(body.value);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !value) throw bad('Invalid snapshot.');
-        if (current.snapshots.some(s => s.day === day)) return current;
-        current.snapshots.push({ day, value });
-        if (current.snapshots.length > 800) current.snapshots = current.snapshots.slice(-800);
-        message = 'portfolio: record value for ' + day;
-        return current;
-      }
+ if (action === 'delete') {
+ const index = portfolio.holdings.findIndex(h => h.id === String(body.id || ''));
+ if (index < 0) throw bad('That holding is no longer in your portfolio.', 404);
+ const removed = portfolio.holdings.splice(index, 1)[0];
+ message = 'portfolio: delete ' + removed.symbol;
+ return portfolio;
+ }
 
-      throw bad('Unknown operation.');
-    }, message);
+ if (action === 'sell') {
+ const holding = portfolio.holdings.find(h => h.id === String(body.id || ''));
+ if (!holding) throw bad('That holding is no longer in your portfolio.', 404);
+ const quantity = positive(body.quantity);
+ const price = positive(body.price);
+ if (!quantity || !price) throw bad('Enter a quantity and a sell price above zero.');
+ if (quantity > Number(holding.quantity)) throw bad('You cannot sell more than you hold.');
+ portfolio.sales.push({ id: crypto.randomUUID(), memberId: holding.memberId, symbol: holding.symbol, quantity, buy_price: Number(holding.buyPrice), sell_price: price, sold_at: new Date().toISOString() });
+ if (quantity === Number(holding.quantity)) portfolio.holdings = portfolio.holdings.filter(h => h.id !== holding.id);
+ else holding.quantity = Number(holding.quantity) - quantity;
+ message = 'portfolio: sell ' + holding.symbol;
+ return portfolio;
+ }
 
-    return res.status(200).json(publicState(next));
-  } catch (error) {
-    return res.status(error.status || 500).json({ error: error.message || 'Something went wrong', code: error.code });
-  }
+ if (action === 'snapshot') {
+ const day = String(body.day || '');
+ const value = positive(body.value);
+ if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !value) throw bad('Invalid snapshot.');
+ if (portfolio.snapshots.some(s => s.day === day)) return portfolio;
+ portfolio.snapshots.push({ day, value });
+ if (portfolio.snapshots.length > 800) portfolio.snapshots = portfolio.snapshots.slice(-800);
+ message = 'portfolio: record value for ' + day;
+ return portfolio;
+ }
+
+ throw bad('Unknown operation.');
+ }, message);
+
+ return res.status(200).json(publicState(next));
+ } catch (error) {
+ return res.status(error.status || 500).json({ error: error.message || 'Something went wrong', code: error.code });
+ }
 };

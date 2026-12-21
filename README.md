@@ -1,32 +1,34 @@
 # NSE Portfolio
 
-A single-user NSE portfolio tracker. Holdings, sales and daily value samples are stored as one JSON file in a private GitHub repository, so the data is the owner's own and nothing depends on a database that can pause. A passcode unlocks the app. Prices come from Yahoo Finance through a server-side proxy.
+A simple NSE-only portfolio tracker. Each person registers with an email and password; the portfolio data for every account lives in a private GitHub repository, so nothing depends on a database that can pause.
 
-## How it works
+## Accounts
 
-- **Data store:** `het7tejani/data`, file `nse-portfolio/state.json` (override with `DATA_REPO`, `DATA_PATH`, `DATA_BRANCH`). The Vercel functions read and write it through the GitHub contents API using `GITHUB_TOKEN`. Writes carry the file sha, so a second writer gets a retry instead of overwriting the first.
-- **Passcode:** stored only as a salted scrypt hash (`scrypt$N$r$p$salt$hash`) inside that JSON file, never in this repository and never in the browser. Unlocking sets an HttpOnly, Secure, SameSite=Lax cookie signed with a key derived from the hash, valid for 30 days. Changing the passcode signs every device out. Five wrong attempts lock sign-in for 15 minutes.
-- **No per-user accounts:** this is a single portfolio with one passcode, by design.
+- **Sign up** needs a name, email, password and the developer code. The code is checked on the server against a salted hash kept in the private data repo (`nse-portfolio/config.json`); it is never in this repository and never sent to the browser.
+- **Sign in** needs only email and password.
+- Each account gets its own file in the data store and never sees another account's holdings. Sessions are signed cookies (HttpOnly, 30 days) keyed by a secret that also lives in the private data repo.
 
-## Endpoints
+## Data store
 
-- `POST /api/auth` — `{action: "setup" | "login" | "logout", passcode}`. `setup` works only while no passcode exists.
-- `GET /api/auth` — `{configured, hasPasscode, authenticated}` so the page knows whether to ask for a new passcode or the existing one.
-- `GET /api/state` — holdings, sales, snapshots. Needs the session cookie.
-- `POST /api/state` — `{op: "add" | "edit" | "delete" | "sell" | "snapshot", ...}`. Needs the session cookie.
-- `GET /api/quote?symbols=A.NS,B.NS` — Yahoo Finance chart endpoint via `query1` then `query2`, 60-second cache in the function plus 60 seconds at the Vercel edge, 15-minute stale fallback when Yahoo fails. Unofficial, no API key, can throttle.
-- `GET /api/search?q=...` and `GET /api/sector?symbols=...` — Yahoo search metadata, NSE equities only.
+`api/app.js` reads and writes these files through the GitHub Contents API with `GITHUB_TOKEN`:
 
-## Deploying
+| Path | Contents |
+| --- | --- |
+| `nse-portfolio/config.json` | session secret, sign-up code hash, legacy-claim marker |
+| `nse-portfolio/users.json` | accounts: id, name, email, salted password hash |
+| `nse-portfolio/users/<id>.json` | one account's people, holdings, sales and value snapshots |
+| `nse-portfolio/state.json` | the old single-user portfolio, kept as the migration source |
 
-1. Vercel project → Settings → Environment Variables → add `GITHUB_TOKEN`: a fine-grained token with **Contents: read and write** on `het7tejani/data` only. Redeploy. The production project has this set as a Secret; any change to it needs a new deployment to take effect.
-2. Open the site and set a passcode of at least 8 characters. That writes the hash into the data file and unlocks the app.
+The token needs Contents read and write on the data repo. `DATA_REPO`, `DATA_BRANCH`, `CONFIG_PATH`, `USERS_PATH`, `USER_DIR` and `DATA_PATH` override the defaults if the store moves. Setting `SIGNUP_CODE` in Vercel overrides the stored hash for sign-up, and `SESSION_SECRET` overrides the stored session secret.
 
-Without `GITHUB_TOKEN` the page says so plainly instead of failing at the form.
+The first account that signs up with one of the owner emails listed in `config.json` claims the old single-user portfolio: its holdings, sales and snapshots are copied into that account's first person. `state.json` is never modified, so the old data stays as a backup.
 
-## Notes
+## Quotes
 
-- Symbols must be NSE tickers with the `.NS` suffix, chosen through search. NSE renames tickers over time (TATAMOTORS became TMPV, ZOMATO became ETERNAL), so an old symbol shows a price error until it is re-added.
-- Sector labels are best-effort Yahoo metadata; unmatched tickers show `Unclassified`.
-- The value chart samples one point per trading day while the app is open during market hours. It is not a closing price and not a trade-adjusted return.
-- Quotes are marked delayed in the interface. Yahoo does not publish a delay figure for NSE in its response, so treat the prices as indicative, not for trading.
+Search suggestions come from Yahoo Finance and show NSE equities only. A selected symbol is stored with its `.NS` suffix, and NSE quotes come from the unofficial Yahoo Finance chart endpoint through `api/quote.js`. Prices refresh on load and every minute while the app is open and the market is open. Delays and rate limits are possible; do not use for trading decisions.
+
+## Deployment
+
+Import this repository into Vercel (Framework Preset: Other; Root Directory: `./`). Leave Build Command and Output Directory empty. Set `GITHUB_TOKEN` in the project settings. GitHub changes deploy automatically after import.
+
+Sector labels are best-effort Yahoo Finance search metadata; unmatched tickers display `Unclassified`. Breakdown percentages use invested value, while current values show priced holdings. The chart accumulates at most one sampled value per trading day when the app is open during market hours and all holdings have current-day quotes. It shows sampled portfolio value, not a closing price or trade-adjusted return.
