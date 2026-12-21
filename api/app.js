@@ -344,23 +344,11 @@ async function signup(req, res, body) {
  createdAt: new Date().toISOString()
  };
 
- // The first account that belongs to the owner claims the single-user portfolio
- // this app stored before accounts existed. state.json itself is left untouched.
- const ownerEmails = config.legacyOwnerEmails.map(value => String(value).toLowerCase());
- const shouldClaim = !config.legacy && ownerEmails.includes(email);
-
- let portfolio = emptyPortfolio();
- if (shouldClaim) {
- const { data } = await readJson(LEGACY_PATH);
- if (data) {
- const legacy = portfolioShape(data);
- const member = { id: crypto.randomUUID(), name, createdAt: new Date().toISOString() };
- portfolio.members = [member];
- portfolio.holdings = (legacy.holdings || []).map(h => Object.assign({}, h, { memberId: member.id }));
- portfolio.sales = (legacy.sales || []).map(s => Object.assign({}, s, { memberId: member.id }));
- portfolio.snapshots = legacy.snapshots || [];
- }
- }
+ // A new account starts empty and nothing is ever attached to it on the strength
+ // of a typed email address: an email in a form is not proof that the person owns
+ // it. The old single-user portfolio is moved into an account deliberately, by the
+ // owner, once ownership of the address has been confirmed out of band.
+ const portfolio = emptyPortfolio();
 
  await writeJson(userPath(user.id), portfolio, null, 'portfolio: create account');
  await mutateJson(USERS_PATH, current => {
@@ -372,16 +360,8 @@ async function signup(req, res, body) {
  return next;
  }, 'portfolio: add account ' + email);
 
- if (shouldClaim) {
- await mutateJson(CONFIG_PATH, current => {
- const next = configShape(current);
- if (!next.legacy) next.legacy = { claimedBy: user.id, claimedAt: new Date().toISOString(), source: LEGACY_PATH };
- return next;
- }, 'portfolio: legacy portfolio claimed').catch(() => {});
- }
-
  res.setHeader('Set-Cookie', issueCookie(config, user.id));
- return res.status(200).json({ ok: true, user: publicUser(user), legacyClaimed: shouldClaim });
+ return res.status(200).json({ ok: true, user: publicUser(user) });
 }
 
 async function login(req, res, body) {
