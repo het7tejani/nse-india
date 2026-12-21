@@ -138,7 +138,7 @@ function buildHoldingsTable(entries,showPerson){
  }
  const wrap=document.createElement('div');wrap.className='table-wrap';
  const table=document.createElement('table'),head=document.createElement('thead'),hr=document.createElement('tr');
- const columns=showPerson?['Stock','Person','Qty','Buy price','Current price','Day change','Invested','Current value','P&L','']:['Stock','Qty','Buy price','Current price','Day change','Invested','Current value','P&L',''];
+ const columns=showPerson?['Stock','Person','Qty','Buy price','Current price','Day change','Overall change','Invested','Current value','P&L','']:['Stock','Qty','Buy price','Current price','Day change','Overall change','Invested','Current value','P&L',''];
  columns.forEach(text=>{const th=document.createElement('th');th.textContent=text;hr.append(th)});
  head.append(hr);table.append(head);
  const body=document.createElement('tbody');
@@ -156,11 +156,11 @@ function buildHoldingsTable(entries,showPerson){
   tr.append(cell(fmt.format(h.buyPrice)));
   tr.append(cell(valid?fmt.format(q.price):'—',valid?'strong':'error'));
   tr.append(cell(change===null?'—':pct(change),change>0?'positive':change<0?'negative':''));
+  const overall=valid?((q.price-h.buyPrice)/h.buyPrice*100):null;
+  tr.append(cell(overall===null?'—':pct(overall),overall>0?'positive':overall<0?'negative':''));
   tr.append(cell(fmt.format(h.quantity*h.buyPrice)));
   tr.append(cell(valid?fmt.format(h.quantity*q.price):'—','strong'));
-  const p=cell(pnl===null?'—':money(pnl),pnl>0?'positive':pnl<0?'negative':'');
-  if(pnl!==null){const s=document.createElement('span');s.className='sub';s.textContent=pct((q.price-h.buyPrice)/h.buyPrice*100);p.append(s)}
-  tr.append(p);
+  tr.append(cell(pnl===null?'—':money(pnl),pnl>0?'positive':pnl<0?'negative':''));
   const ac=document.createElement('td'),actions=document.createElement('div');actions.className='actions';
   const edit=document.createElement('button');edit.className='icon-btn';edit.textContent='Edit';edit.setAttribute('aria-label',`Edit ${h.symbol}`);edit.onclick=()=>open(i);
   const sell=document.createElement('button');sell.className='icon-btn';sell.textContent='Sell';sell.setAttribute('aria-label',`Sell ${h.symbol}`);sell.onclick=()=>openSell(i);
@@ -185,7 +185,7 @@ function personRow(m,compact){
  detail.textContent=`${stats.rows.length} ${stats.rows.length===1?'holding':'holdings'}${stats.sold.length?` · ${stats.sold.length} sold · realized ${money(stats.realized)}`:''}`;
  who.append(detail);
  const amounts=document.createElement('span');amounts.className='amount';
- amounts.textContent=`Invested ${fmt.format(stats.invested)} · Current ${stats.priced?fmt.format(stats.current):'—'}`;
+ amounts.textContent=`Invested ${fmt.format(stats.invested)} · Current ${stats.priced?fmt.format(stats.current):'—'}${stats.priced&&stats.invested?` · P&L ${pct((stats.current-stats.invested)/stats.invested*100)}`:''}`;
  const today=document.createElement('strong');today.className='pct '+(stats.day>0?'positive':stats.day<0?'negative':'');
  today.textContent=stats.dayCount?money(stats.day):fmt.format(0);
  row.append(who,amounts,today);
