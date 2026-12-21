@@ -512,7 +512,9 @@ function detectColumns(header){
  let symbol=-1;
  for(const name of SYMBOL_NAMES){symbol=cells.indexOf(name);if(symbol>=0)break}
  if(symbol<0)symbol=cells.findIndex(cell=>cell&&SYMBOL_NAMES.some(name=>cell.includes(name)));
- return {symbol,quantity:rankQuantity(cells),price:rankPrice(cells),exchange:findExchange(cells)};
+ const isin=cells.findIndex(cell=>cell==='isin'||cell==='isinnumber'||cell==='isincode');
+ if(symbol<0&&isin>=0)symbol=isin;
+ return {symbol,quantity:rankQuantity(cells),price:rankPrice(cells),exchange:findExchange(header),isin};
 }
 // Several quantity columns are common; settled beats unpaid/pending/pledged.
 function rankQuantity(cells){
@@ -521,7 +523,8 @@ function rankQuantity(cells){
   if(!cell)return;
   let score=-1;
   if(cell==='qty'||cell==='quantity')score=100;
-  else if(/^(freeqty|freequantity|freeqtyqty|totalqty|totalquantity|holdingqty|holdqty|netqty|netquantity|balanceqty|balancequantity|qtyavailable|availableqty|settledqty|paidqty|payinqty|qtyheld|quantityheld|units)$/.test(cell))score=90;
+  else if(/^(totalqty|totalquantity)$/.test(cell))score=95;
+  else if(/^(freeqty|freequantity|freeqtyqty|holdingqty|holdqty|netqty|netquantity|balanceqty|balancequantity|qtyavailable|availableqty|settledqty|paidqty|payinqty|qtyheld|quantityheld|units)$/.test(cell))score=88;
   else if(/qty|quantity/.test(cell))score=60;
   if(score<0)return;
   if(QUANTITY_BLOCK.test(cell))score-=1000;
@@ -544,8 +547,13 @@ function rankPrice(cells){
  scored.sort((a,b)=>b.score-a.score);
  return scored.length?scored[0].index:-1;
 }
-function findExchange(cells){
- return cells.findIndex(cell=>cell&&(cell.includes('exchange')||cell.includes('nse')||cell.includes('bse')));
+// Only a real exchange column counts: word boundaries, so "Unsettled Quantity"
+// does not look like an NSE column.
+function findExchange(header){
+ return header.findIndex(cell=>{
+  const text=String(cell||'').toLowerCase();
+  return /\bexchange\b/.test(text)||/\bnse\b/.test(text)||/\bbse\b/.test(text)||/exch\.?\s*name/.test(text);
+ });
 }
 function scoreColumns(columns){return ['symbol','quantity','price'].filter(key=>columns[key]>=0).length}
 function guessHeaderRow(rows){
@@ -560,7 +568,7 @@ function guessHeaderRow(rows){
 }
 function findHeaderRow(rows){
  let best={index:-1,score:0,columns:{symbol:-1,quantity:-1,price:-1,exchange:-1}};
- const limit=Math.min(rows.length,15);
+ const limit=Math.min(rows.length,30);
  for(let i=0;i<limit;i++){
   const columns=detectColumns(rows[i]);
   const score=scoreColumns(columns);
@@ -601,7 +609,9 @@ function buildRows(rows,headerIndex,columns){
    exchange=String(row[exchangeColumn]==null?'':row[exchangeColumn]).trim().toUpperCase();
    if(exchange&&!/NSE|BSE|NATIONAL|BOMBAY|BOTH/.test(exchange))continue;
   }
-  mapped.push({symbol,rawSymbol:raw,quantity,buyPrice:price,exchange:exchange||'NSE'});
+  let isin='';
+  if(columns.isin>=0)isin=String(row[columns.isin]==null?'':row[columns.isin]).trim().toUpperCase();
+  mapped.push({symbol,rawSymbol:raw,quantity,buyPrice:price,exchange:exchange||'NSE',isin});
  }
  return mapped;
 }
@@ -726,8 +736,23 @@ function base64ToBytes(value){
 let importSheetRows=null;
 let importHeaderIndex=0;
 let importColumns=null;
+async function applyIsins(rows){
+ const codes=[...new Set(rows.map(row=>row.isin).filter(code=>/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(code||'')))];
+ if(!codes.length)return;
+ try{
+  const response=await fetch('/api/isin?isins='+encodeURIComponent(codes.join(',')));
+  if(!response.ok)return;
+  const data=await response.json();
+  const map=data.symbols||{};
+  for(const row of rows){
+   const symbol=map[row.isin];
+   if(symbol){row.symbol=symbol;row.fromIsin=true}
+  }
+ }catch{}
+}
 async function finishMapping(mapped){
  $('importMapping').hidden=true;
+ await applyIsins(mapped.rows);
  importColumns=mapped.columns||null;
  importHeaderIndex=mapped.headerIndex===undefined?importHeaderIndex:mapped.headerIndex;
  $('importChangeColumns').hidden=false;
