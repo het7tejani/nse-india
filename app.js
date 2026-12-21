@@ -653,7 +653,7 @@ function mapBrokerRows(rows,forced){
 const NAME_NOISE=/\b(ltd|limited|pvt|private|india|corp|corporation|company|co|inc|plc|industries|enterprises|solutions|services|holdings|the)\b/gi;
 async function searchNseSymbol(query){
  try{
-  const response=await fetch('/api/search?q='+encodeURIComponent(query));
+  const response=await fetch('/api/search?q='+encodeURIComponent(query),{signal:AbortSignal.timeout(12000)});
   if(!response.ok)return '';
   const data=await response.json();
   const hit=(data.results||[]).find(result=>/\.NS$/.test(result.symbol||''));
@@ -677,7 +677,7 @@ async function validateImportRows(rows){
  for(let i=0;i<symbols.length;i+=25){
   const chunk=symbols.slice(i,i+25);
   try{
-   const response=await fetch('/api/quote?symbols='+encodeURIComponent(chunk.join(',')),{cache:'no-store'});
+   const response=await fetch('/api/quote?symbols='+encodeURIComponent(chunk.join(',')),{cache:'no-store',signal:AbortSignal.timeout(15000)});
    const data=await response.json();
    for(const q of data.quotes||[]){if(q.error||!Number.isFinite(q.price))bad.set(q.symbol,q.error||'No NSE price');else ok.add(q.symbol)}
    for(const symbol of chunk)if(!ok.has(symbol)&&!bad.has(symbol))bad.set(symbol,'No NSE price');
@@ -740,7 +740,7 @@ async function applyIsins(rows){
  const codes=[...new Set(rows.map(row=>row.isin).filter(code=>/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(code||'')))];
  if(!codes.length)return;
  try{
-  const response=await fetch('/api/isin?isins='+encodeURIComponent(codes.join(',')));
+  const response=await fetch('/api/isin?isins='+encodeURIComponent(codes.join(',')),{signal:AbortSignal.timeout(15000)});
   if(!response.ok)return;
   const data=await response.json();
   const map=data.symbols||{};
@@ -809,7 +809,7 @@ async function openImportFile(password){
  try{
   let buffer=await importFile.arrayBuffer();
   if(spreadsheet){
-   const response=await fetch('/api/unlock',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({data:bytesToBase64(buffer),password:password||''})});
+   const response=await fetch('/api/unlock',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({data:bytesToBase64(buffer),password:password||''}),signal:AbortSignal.timeout(25000)});
    const result=await response.json().catch(()=>({}));
    if(result.needsPassword){
     $('importPasswordField').hidden=false;$('importPassword').value=password||'';
