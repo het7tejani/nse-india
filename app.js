@@ -656,6 +656,17 @@ async function finishMapping(mapped){
  importState={rows:mapped.rows,broker:mapped.broker,ok:checked.ok,bad:checked.bad,mapping:mapped.mapping};
  renderImportPreview();
 }
+// Picks the column that holds numbers in the rows below the header.
+function guessNumberColumn(rows,headerIndex,exclude){
+ const width=(rows[headerIndex]||[]).length;
+ const counts=new Array(width).fill(0);
+ for(const row of rows.slice(headerIndex+1,headerIndex+41)){
+  for(let i=0;i<width;i++){const value=row[i];if(value!==''&&value!=null&&Number.isFinite(parseNumber(value)))counts[i]+=1}
+ }
+ let best=-1,bestCount=0;
+ counts.forEach((count,index)=>{if(!exclude.includes(index)&&count>bestCount){bestCount=count;best=index}});
+ return bestCount>0?best:-1;
+}
 function showMapping(rows,headerIndex,columns){
  importSheetRows=rows;importHeaderIndex=headerIndex;
  const labels=headerLabels(rows[headerIndex]||[]);
@@ -664,7 +675,14 @@ function showMapping(rows,headerIndex,columns){
   for(let i=0;i<labels.length;i++){const option=document.createElement('option');option.value=String(i);option.textContent=labels[i];select.append(option)}
   select.value=String(guess>=0?guess:0);
  };
- fill('mapSymbol',columns.symbol);fill('mapQuantity',columns.quantity);fill('mapPrice',columns.price);
+ let symbolGuess=columns.symbol>=0?columns.symbol:0;
+ const used=[symbolGuess];
+ let quantityGuess=columns.quantity>=0?columns.quantity:guessNumberColumn(rows,headerIndex,used);
+ if(quantityGuess<0)quantityGuess=used[0];
+ used.push(quantityGuess);
+ let priceGuess=columns.price>=0?columns.price:guessNumberColumn(rows,headerIndex,used);
+ if(priceGuess<0)priceGuess=quantityGuess;
+ fill('mapSymbol',symbolGuess);fill('mapQuantity',quantityGuess);fill('mapPrice',priceGuess);
  const exchangeSelect=$('mapExchange');exchangeSelect.replaceChildren();
  const none=document.createElement('option');none.value='-1';none.textContent='None';exchangeSelect.append(none);
  for(let i=0;i<labels.length;i++){const option=document.createElement('option');option.value=String(i);option.textContent=labels[i];exchangeSelect.append(option)}
