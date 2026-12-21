@@ -636,7 +636,7 @@ function mapBrokerRows(rows,forced){
  if(!mapped.length){
   return {error:`Using symbol "${labels[columns.symbol]}", quantity "${labels[columns.quantity]}" and average price "${labels[columns.price]}" no rows had a quantity and an average price. Pick different columns below.`,headers:labels,headerIndex,columns};
  }
- return {rows:mapped,broker:brokerName(rows[headerIndex]||[]),mapping:{symbol:labels[columns.symbol],quantity:labels[columns.quantity],price:labels[columns.price],exchange:columns.exchange>=0?labels[columns.exchange]:''},headerIndex};
+ return {rows:mapped,columns,broker:brokerName(rows[headerIndex]||[]),mapping:{symbol:labels[columns.symbol],quantity:labels[columns.quantity],price:labels[columns.price],exchange:columns.exchange>=0?labels[columns.exchange]:''},headerIndex};
 }
 // A broker file often carries the company name instead of the ticker. Look the
 // name up on the same NSE search the app uses and keep the row if a quote exists.
@@ -725,8 +725,12 @@ function base64ToBytes(value){
 }
 let importSheetRows=null;
 let importHeaderIndex=0;
+let importColumns=null;
 async function finishMapping(mapped){
  $('importMapping').hidden=true;
+ importColumns=mapped.columns||null;
+ importHeaderIndex=mapped.headerIndex===undefined?importHeaderIndex:mapped.headerIndex;
+ $('importChangeColumns').hidden=false;
  const checked=await validateImportRows(mapped.rows);
  importState={rows:mapped.rows,broker:mapped.broker,ok:checked.ok,bad:checked.bad,mapping:mapped.mapping};
  renderImportPreview();
@@ -819,6 +823,10 @@ $('importFile').onchange=event=>{
 };
 $('importUnlock').onclick=()=>openImportFile($('importPassword').value);
 $('importPassword').onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();openImportFile($('importPassword').value)}};
+$('importChangeColumns').onclick=()=>{
+ if(!importSheetRows)return;
+ showMapping(importSheetRows,importHeaderIndex,importColumns||{symbol:-1,quantity:-1,price:-1,exchange:-1});
+};
 $('mapApply').onclick=async()=>{
  if(!importSheetRows)return;
  $('importError').textContent='';
