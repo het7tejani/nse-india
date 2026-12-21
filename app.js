@@ -520,6 +520,18 @@ function detectColumns(header){
  return {symbol:find(COLUMN_NAMES.symbol),quantity:find(COLUMN_NAMES.quantity),price:find(COLUMN_NAMES.price),exchange:find(COLUMN_NAMES.exchange)};
 }
 function scoreColumns(columns){return ['symbol','quantity','price'].filter(key=>columns[key]>=0).length}
+// When no row carries known labels, guess the header row: the widest row of text
+// that sits directly above a row containing numbers.
+function guessHeaderRow(rows){
+ let best=0,bestScore=-1;
+ const limit=Math.min(rows.length-1,15);
+ for(let i=0;i<limit;i++){
+  const filled=rows[i].filter(cell=>String(cell).trim()!=='').length;
+  const numbers=rows[i+1].filter(cell=>String(cell).trim()!==''&&Number.isFinite(parseNumber(cell))).length;
+  if(filled>=3&&numbers>=1&&filled*2+numbers>bestScore){bestScore=filled*2+numbers;best=i}
+ }
+ return bestScore<0?0:best;
+}
 function findHeaderRow(rows){
  let best={index:-1,score:0,columns:{symbol:-1,quantity:-1,price:-1}};
  const limit=Math.min(rows.length,15);
@@ -528,6 +540,7 @@ function findHeaderRow(rows){
   const score=scoreColumns(columns);
   if(score>best.score)best={index:i,score,columns};
  }
+ if(best.score===0)return {index:guessHeaderRow(rows),score:0,columns:best.columns};
  return best;
 }
 function brokerName(header){
