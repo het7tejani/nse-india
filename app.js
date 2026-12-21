@@ -504,24 +504,50 @@ function parseDelimited(text){
  return rows.filter(r=>r.some(x=>String(x).trim()!==''));
 }
 function normHeader(v){return String(v||'').toLowerCase().replace(/[^a-z0-9]/g,'')}
-const COLUMN_NAMES={
- symbol:['symbol','symbols','scrip','scripname','scriptname','instrument','instrumentname','instrumenttype','stock','stockname','tradingsymbol','trading','companyname','company','securityname','nameofsecurity','nsecode','scripcode'],
- quantity:['qty','quantity','netqty','netquantity','holdingqty','holdqty','balanceqty','balancequantity','totalqty','availableqty','qtyheld','quantityheld','holdings','units'],
- price:['avgprice','averageprice','avgcost','averagecost','avgbuyprice','avgrate','averagerate','purchaseprice','buyprice','buyrate','costprice','cost','rate','price'],
- exchange:['exchange','exch','exchangename','market','markettype','segment','listingexchange']
-};
+const SYMBOL_NAMES=['symbol','symbols','scrip','scripname','scriptname','instrument','instrumentname','stock','stockname','tradingsymbol','companyname','company','securityname','nameofsecurity','nsecode','scripcode'];
+const QUANTITY_BLOCK=/(unpaid|pending|cusa|pledge|freeze|lockin|lockin|margin|poa|short|t1|t2|t0)/;
+const PRICE_BLOCK=/(ltp|current|market|close|value|amount|invested|pnl|change|high|low|prev|day)/;
 function detectColumns(header){
  const cells=header.map(normHeader);
- const find=names=>{
-  for(const name of names){const i=cells.indexOf(name);if(i>=0)return i}
-  for(const name of names){const i=cells.findIndex(cell=>cell&&(cell.includes(name)||name.includes(cell)&&cell.length>3));if(i>=0)return i}
-  return -1;
- };
- return {symbol:find(COLUMN_NAMES.symbol),quantity:find(COLUMN_NAMES.quantity),price:find(COLUMN_NAMES.price),exchange:find(COLUMN_NAMES.exchange)};
+ let symbol=-1;
+ for(const name of SYMBOL_NAMES){symbol=cells.indexOf(name);if(symbol>=0)break}
+ if(symbol<0)symbol=cells.findIndex(cell=>cell&&SYMBOL_NAMES.some(name=>cell.includes(name)));
+ return {symbol,quantity:rankQuantity(cells),price:rankPrice(cells),exchange:findExchange(cells)};
+}
+// Several quantity columns are common; settled beats unpaid/pending/pledged.
+function rankQuantity(cells){
+ const scored=[];
+ cells.forEach((cell,index)=>{
+  if(!cell)return;
+  let score=-1;
+  if(cell==='qty'||cell==='quantity')score=100;
+  else if(/^(freeqty|freequantity|freeqtyqty|totalqty|totalquantity|holdingqty|holdqty|netqty|netquantity|balanceqty|balancequantity|qtyavailable|availableqty|settledqty|paidqty|payinqty|qtyheld|quantityheld|units)$/.test(cell))score=90;
+  else if(/qty|quantity/.test(cell))score=60;
+  if(score<0)return;
+  if(QUANTITY_BLOCK.test(cell))score-=1000;
+  scored.push({index,score});
+ });
+ scored.sort((a,b)=>b.score-a.score);
+ return scored.length?scored[0].index:-1;
+}
+// Average cost only: never a live price, a market value or a market cap.
+function rankPrice(cells){
+ const scored=[];
+ cells.forEach((cell,index)=>{
+  if(!cell||PRICE_BLOCK.test(cell))return;
+  let score=-1;
+  if(/(avg|average).*(price|cost|rate)/.test(cell)||/(price|cost|rate).*(avg|average)/.test(cell))score=100;
+  else if(/(purchase|buy|trading).*(price|cost|rate)/.test(cell))score=80;
+  else if(/^(rate|price)$/.test(cell))score=60;
+  if(score>0)scored.push({index,score});
+ });
+ scored.sort((a,b)=>b.score-a.score);
+ return scored.length?scored[0].index:-1;
+}
+function findExchange(cells){
+ return cells.findIndex(cell=>cell&&(cell.includes('exchange')||cell.includes('nse')||cell.includes('bse')));
 }
 function scoreColumns(columns){return ['symbol','quantity','price'].filter(key=>columns[key]>=0).length}
-// When no row carries known labels, guess the header row: the widest row of text
-// that sits directly above a row containing numbers.
 function guessHeaderRow(rows){
  let best=0,bestScore=-1;
  const limit=Math.min(rows.length-1,15);
@@ -533,7 +559,7 @@ function guessHeaderRow(rows){
  return bestScore<0?0:best;
 }
 function findHeaderRow(rows){
- let best={index:-1,score:0,columns:{symbol:-1,quantity:-1,price:-1}};
+ let best={index:-1,score:0,columns:{symbol:-1,quantity:-1,price:-1,exchange:-1}};
  const limit=Math.min(rows.length,15);
  for(let i=0;i<limit;i++){
   const columns=detectColumns(rows[i]);
@@ -575,7 +601,7 @@ function buildRows(rows,headerIndex,columns){
    exchange=String(row[exchangeColumn]==null?'':row[exchangeColumn]).trim().toUpperCase();
    if(exchange&&!/NSE|BSE|NATIONAL|BOMBAY|BOTH/.test(exchange))continue;
   }
-  mapped.push({symbol,rawSymbol:raw,quantity,buyPrice:price,exchange});
+  mapped.push({symbol,rawSymbol:raw,quantity,buyPrice:price,exchange:exchange||'NSE'});
  }
  return mapped;
 }
@@ -599,12 +625,29 @@ function mapBrokerRows(rows,forced){
   columns=best.columns;
  }
  const labels=headerLabels(rows[headerIndex]||[]);
- if(scoreColumns(columns)<3){
-  return {error:'Could not find symbol, quantity and average price columns in this file.',headers:labels,headerIndex,columns};
+ const missing=[];
+ if(columns.symbol<0)missing.push('symbol');
+ if(columns.quantity<0)missing.push('quantity');
+ if(columns.price<0)missing.push('average price');
+ if(missing.length){
+  return {error:`Could not find the ${missing.join(' and ')} column${missing.length===1?'':'s'} in this file. Pick the columns below.`,headers:labels,headerIndex,columns};
  }
  const mapped=buildRows(rows,headerIndex,columns);
- if(!mapped.length)return {error:'No holding rows with a quantity and average price were found under that header row.',headers:labels,headerIndex,columns};
+ if(!mapped.length){
+  return {error:`Using symbol "${labels[columns.symbol]}", quantity "${labels[columns.quantity]}" and average price "${labels[columns.price]}" no rows had a quantity and an average price. Pick different columns below.`,headers:labels,headerIndex,columns};
+ }
  return {rows:mapped,broker:brokerName(rows[headerIndex]||[]),mapping:{symbol:labels[columns.symbol],quantity:labels[columns.quantity],price:labels[columns.price],exchange:columns.exchange>=0?labels[columns.exchange]:''},headerIndex};
+}
+// A broker file often carries the company name instead of the ticker. Look the
+// name up on the same NSE search the app uses and keep the row if a quote exists.
+async function resolveByName(row){
+ try{
+  const response=await fetch('/api/search?q='+encodeURIComponent(row.rawSymbol));
+  if(!response.ok)return '';
+  const data=await response.json();
+  const hit=(data.results||[]).find(result=>/\.NS$/.test(result.symbol||''));
+  return hit?hit.symbol:'';
+ }catch{return ''}
 }
 async function validateImportRows(rows){
  const symbols=[...new Set(rows.map(r=>r.symbol))];
@@ -617,6 +660,26 @@ async function validateImportRows(rows){
    for(const q of data.quotes||[]){if(q.error||!Number.isFinite(q.price))bad.set(q.symbol,q.error||'No NSE price');else ok.add(q.symbol)}
    for(const symbol of chunk)if(!ok.has(symbol)&&!bad.has(symbol))bad.set(symbol,'No NSE price');
   }catch{for(const symbol of chunk)bad.set(symbol,'Could not check the price')}
+ }
+ // Rows that did not resolve as tickers get one attempt through the name search.
+ let attempts=0;
+ for(const row of rows){
+  if(ok.has(row.symbol)||attempts>=25)continue;
+  if(!/[A-Z]/.test(row.rawSymbol)||row.rawSymbol.length<4)continue;
+  attempts+=1;
+  const found=await resolveByName(row);
+  if(!found||found===row.symbol)continue;
+  try{
+   const response=await fetch('/api/quote?symbols='+encodeURIComponent(found),{cache:'no-store'});
+   const data=await response.json();
+   const quote=(data.quotes||[])[0];
+   if(quote&&!quote.error&&Number.isFinite(quote.price)){
+    bad.delete(row.symbol);
+    row.symbol=found;
+    row.matchedByName=true;
+    ok.add(found);
+   }
+  }catch{}
  }
  return {ok,bad};
 }
