@@ -569,16 +569,40 @@ function openImport(memberId){
 }
 $('importBtn').onclick=()=>openImport(null);
 $('importPersonBtn').onclick=()=>openImport(currentRoute().id);
-$('importClose').onclick=$('importCancel').onclick=()=>$('importDialog').close();
+$('importClose').onclick=$('importCancel').onclick=()=>{importFile=null;importState=null;$('importPassword').value='';$('importPasswordField').hidden=true;$('importDialog').close()};
 $('importPerson').onchange=()=>{if(importState)renderImportPreview()};
-$('importFile').onchange=async event=>{
- const file=event.target.files&&event.target.files[0];
- if(!file)return;
- $('importError').textContent='';$('importPreview').textContent='Reading the file…';$('importList').replaceChildren();$('importSave').disabled=true;
+let importFile=null;
+function bytesToBase64(buffer){
+ const bytes=new Uint8Array(buffer);let binary='';
+ for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000));
+ return btoa(binary);
+}
+function base64ToBytes(value){
+ const binary=atob(String(value||''));const bytes=new Uint8Array(binary.length);
+ for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+ return bytes;
+}
+async function openImportFile(password){
+ if(!importFile)return;
+ const spreadsheet=/\.(xlsx|xls)$/i.test(importFile.name);
+ $('importError').textContent='';$('importPreview').textContent='Reading the file…';
+ $('importList').replaceChildren();$('importSave').disabled=true;
  try{
-  const buffer=await file.arrayBuffer();
+  let buffer=await importFile.arrayBuffer();
+  if(spreadsheet){
+   const response=await fetch('/api/unlock',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({data:bytesToBase64(buffer),password:password||''})});
+   const result=await response.json().catch(()=>({}));
+   if(result.needsPassword){
+    $('importPasswordField').hidden=false;$('importPassword').value=password||'';
+    $('importPreview').textContent='This file is password-protected. Enter the password for the file, then press Open file.';
+    $('importPassword').focus();return;
+   }
+   if(!response.ok)throw Error(result.error||'Could not open this file.');
+   $('importPasswordField').hidden=true;$('importPassword').value='';
+   if(result.data)buffer=base64ToBytes(result.data);
+  }
   let rows;
-  if(/\.xlsx?$/i.test(file.name)){
+  if(spreadsheet){
    if(typeof XLSX==='undefined')throw Error('The spreadsheet reader could not be loaded. Save the file as CSV and try again.');
    const book=XLSX.read(buffer,{type:'array'});
    const sheet=book.Sheets[book.SheetNames[0]];
@@ -593,7 +617,16 @@ $('importFile').onchange=async event=>{
   importState={rows:mapped.rows,broker:mapped.broker,ok:checked.ok,bad:checked.bad};
   renderImportPreview();
  }catch(error){$('importPreview').textContent='';$('importError').textContent=explain(error)}
+}
+$('importFile').onchange=event=>{
+ const file=event.target.files&&event.target.files[0];
+ if(!file)return;
+ importFile=file;
+ $('importPasswordField').hidden=true;$('importPassword').value='';
+ openImportFile('');
 };
+$('importUnlock').onclick=()=>openImportFile($('importPassword').value);
+$('importPassword').onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();openImportFile($('importPassword').value)}};
 function renderImportPreview(){
  if(!importState)return;
  const memberId=$('importPerson').value;

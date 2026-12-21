@@ -1,1 +1,9 @@
-{"name":"nse-portfolio","version":"2.0.0","private":true,"description":"NSE stock portfolio tracker with a GitHub-backed accounts and store"}
+{
+  "name": "nse-portfolio",
+  "version": "2.0.0",
+  "private": true,
+  "description": "NSE stock portfolio tracker with a GitHub-backed accounts and store",
+  "dependencies": {
+    "officecrypto-tool": "^0.0.19"
+  }
+}
