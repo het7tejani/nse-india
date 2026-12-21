@@ -482,6 +482,155 @@ async function recordSnapshot(){
  try{await api('/api/app',{method:'POST',body:JSON.stringify({action:'snapshot',day,value})});if(epoch===authEpoch){snapshots.push({market_day:day,value});drawChart()}}catch{}
 }
 
+
+// ---------- broker file import ----------
+let importState=null;
+function parseDelimited(text){
+ const rows=[];let row=[],field='',quoted=false;
+ for(let i=0;i<text.length;i++){
+  const c=text[i];
+  if(quoted){
+   if(c==='"'){if(text[i+1]==='"'){field+='"';i++}else quoted=false}
+   else field+=c;
+  }else if(c==='"')quoted=true;
+  else if(c===','){row.push(field);field=''}
+  else if(c==='\n'){row.push(field);rows.push(row);row=[];field=''}
+  else if(c!=='\r')field+=c;
+ }
+ if(field.length||row.length){row.push(field);rows.push(row)}
+ return rows.filter(r=>r.some(x=>String(x).trim()!==''));
+}
+function normHeader(v){return String(v||'').toLowerCase().replace(/[^a-z0-9]/g,'')}
+function pickColumn(header,names){
+ for(const name of names){const i=header.findIndex(h=>normHeader(h)===name);if(i>=0)return i}
+ for(const name of names){const i=header.findIndex(h=>normHeader(h).includes(name));if(i>=0)return i}
+ return -1;
+}
+function brokerName(header){
+ const cells=header.map(normHeader);
+ if(cells.some(h=>h.includes('instrument')))return 'Zerodha';
+ if(cells.some(h=>h.includes('symbol'))&&cells.some(h=>h.includes('average')))return 'Angel One';
+ return 'Broker';
+}
+function cleanSymbol(value){
+ let symbol=String(value||'').toUpperCase().trim().split(/\s+/)[0];
+ symbol=symbol.replace(/-(EQ|BE|BZ|SM|IL)$/,'').replace(/\.(NS|NSE|BO|BSE)$/,'');
+ return symbol?symbol+'.NS':'';
+}
+function mapBrokerRows(rows){
+ if(rows.length<2)return {error:'This file looks empty.'};
+ const header=rows[0];
+ const iSymbol=pickColumn(header,['symbol','instrument','tradingsymbol','scrip']);
+ const iQuantity=pickColumn(header,['quantity','qty','holdingqty','netqty']);
+ const iPrice=pickColumn(header,['averageprice','avgcost','avgprice','averagecost','costprice','buyprice','avg']);
+ if(iSymbol<0||iQuantity<0||iPrice<0)return {error:'Could not find symbol, quantity and average price columns in this file.'};
+ const mapped=[];
+ for(const row of rows.slice(1)){
+  const raw=String(row[iSymbol]||'').trim();
+  if(!raw||/^(total|grandtotal|summary|holdings|portfolio)$/i.test(raw.replace(/\s+/g,'')))continue;
+  const quantity=Number(String(row[iQuantity]||'').replace(/,/g,''));
+  const price=Number(String(row[iPrice]||'').replace(/[^0-9.]/g,''));
+  if(!Number.isFinite(quantity)||!Number.isFinite(price)||quantity<=0||price<=0)continue;
+  const symbol=cleanSymbol(raw);
+  if(!symbol)continue;
+  mapped.push({symbol,rawSymbol:raw,quantity,buyPrice:price});
+ }
+ return {rows:mapped,broker:brokerName(header)};
+}
+async function validateImportRows(rows){
+ const symbols=[...new Set(rows.map(r=>r.symbol))];
+ const ok=new Set(),bad=new Map();
+ for(let i=0;i<symbols.length;i+=25){
+  const chunk=symbols.slice(i,i+25);
+  try{
+   const response=await fetch('/api/quote?symbols='+encodeURIComponent(chunk.join(',')),{cache:'no-store'});
+   const data=await response.json();
+   for(const q of data.quotes||[]){if(q.error||!Number.isFinite(q.price))bad.set(q.symbol,q.error||'No NSE price');else ok.add(q.symbol)}
+   for(const symbol of chunk)if(!ok.has(symbol)&&!bad.has(symbol))bad.set(symbol,'No NSE price');
+  }catch{for(const symbol of chunk)bad.set(symbol,'Could not check the price')}
+ }
+ return {ok,bad};
+}
+function openImport(memberId){
+ if(!members.length){pendingHoldingAfterPerson=true;openPerson(null);return}
+ importState=null;
+ $('importForm').reset();$('importError').textContent='';$('importList').replaceChildren();
+ $('importPreview').textContent='Choose the file you downloaded from your broker.';
+ $('importSave').disabled=true;
+ const select=$('importPerson');select.replaceChildren();
+ for(const m of members){const option=document.createElement('option');option.value=m.id;option.textContent=m.name;select.append(option)}
+ const route=currentRoute();
+ const preferred=memberId||(route.name==='person'?route.id:(members[0]&&members[0].id));
+ if(preferred&&members.some(m=>m.id===preferred))select.value=preferred;
+ $('importDialog').showModal();
+}
+$('importBtn').onclick=()=>openImport(null);
+$('importPersonBtn').onclick=()=>openImport(currentRoute().id);
+$('importClose').onclick=$('importCancel').onclick=()=>$('importDialog').close();
+$('importPerson').onchange=()=>{if(importState)renderImportPreview()};
+$('importFile').onchange=async event=>{
+ const file=event.target.files&&event.target.files[0];
+ if(!file)return;
+ $('importError').textContent='';$('importPreview').textContent='Reading the file…';$('importList').replaceChildren();$('importSave').disabled=true;
+ try{
+  const buffer=await file.arrayBuffer();
+  let rows;
+  if(/\.xlsx?$/i.test(file.name)){
+   if(typeof XLSX==='undefined')throw Error('The spreadsheet reader could not be loaded. Save the file as CSV and try again.');
+   const book=XLSX.read(buffer,{type:'array'});
+   const sheet=book.Sheets[book.SheetNames[0]];
+   rows=XLSX.utils.sheet_to_json(sheet,{header:1,raw:true,defval:''}).filter(r=>r.some(x=>String(x).trim()!==''));
+  }else{
+   rows=parseDelimited(new TextDecoder().decode(buffer));
+  }
+  const mapped=mapBrokerRows(rows);
+  if(mapped.error)throw Error(mapped.error);
+  if(!mapped.rows.length)throw Error('No holdings rows were found in this file.');
+  const checked=await validateImportRows(mapped.rows);
+  importState={rows:mapped.rows,broker:mapped.broker,ok:checked.ok,bad:checked.bad};
+  renderImportPreview();
+ }catch(error){$('importPreview').textContent='';$('importError').textContent=explain(error)}
+};
+function renderImportPreview(){
+ if(!importState)return;
+ const memberId=$('importPerson').value;
+ const person=members.find(m=>m.id===memberId);
+ const rows=importState.rows.filter(r=>importState.ok.has(r.symbol));
+ const unmatched=importState.rows.filter(r=>!importState.ok.has(r.symbol));
+ const fresh=rows.filter(r=>!holdings.some(h=>h.memberId===memberId&&h.symbol===r.symbol));
+ const updates=rows.filter(r=>holdings.some(h=>h.memberId===memberId&&h.symbol===r.symbol));
+ const parts=[`${importState.broker} file · ${importState.rows.length} holding row${importState.rows.length===1?'':'s'} found for ${person?person.name:'this person'}.`];
+ if(fresh.length)parts.push(`${fresh.length} will be added.`);
+ if(updates.length)parts.push(`${updates.length} already exist and will be updated to the file's quantity and average price.`);
+ if(unmatched.length)parts.push(`${unmatched.length} could not be matched to an NSE symbol and will be skipped.`);
+ $('importPreview').textContent=parts.join(' ');
+ const list=$('importList');list.replaceChildren();
+ for(const row of unmatched){
+  const line=document.createElement('div');line.className='simple-row';
+  const name=document.createElement('div');name.textContent=row.rawSymbol;
+  const reason=document.createElement('small');reason.textContent=importState.bad.get(row.symbol)||'No NSE price';name.append(reason);
+  const amount=document.createElement('span');amount.className='amount';amount.textContent=`${row.quantity} @ ${fmt.format(row.buyPrice)}`;
+  line.append(name,amount);list.append(line);
+ }
+ $('importSave').disabled=!rows.length;
+ $('importSave').textContent=rows.length?`Import ${rows.length} holding${rows.length===1?'':'s'}`:'Import holdings';
+}
+$('importForm').onsubmit=async event=>{
+ event.preventDefault();
+ if(!importState)return;
+ const memberId=$('importPerson').value;
+ const rows=importState.rows.filter(r=>importState.ok.has(r.symbol)).map(r=>({symbol:r.symbol,quantity:r.quantity,buyPrice:r.buyPrice}));
+ if(!rows.length){$('importError').textContent='Nothing in this file could be matched to an NSE symbol.';return}
+ $('importSave').disabled=true;
+ try{
+  const result=await api('/api/app',{method:'POST',body:JSON.stringify({action:'import',memberId,rows})});
+  $('importDialog').close();
+  const counts=result.imported||{};
+  await loadHoldings();
+  if(counts.added||counts.updated)$('status').textContent=`Imported: ${counts.added||0} added, ${counts.updated||0} updated`;
+ }catch(error){$('importError').textContent=explain(error);$('importSave').disabled=false}
+};
+
 $('refresh').onclick=refresh;
 render();init();
 timer=setInterval(()=>{if(user&&!document.hidden&&marketOpen())refresh()},60_000);

@@ -538,6 +538,35 @@ module.exports = async (req, res) => {
  return portfolio;
  }
 
+ if (action === 'import') {
+ const member = memberById(body.memberId);
+ if (!member) throw bad('Choose which person these holdings belong to.');
+ const rows = Array.isArray(body.rows) ? body.rows : [];
+ if (!rows.length) throw bad('There are no rows to import.');
+ if (rows.length > 500) throw bad('Import at most 500 holdings at a time.');
+ let added = 0, updated = 0;
+ for (const row of rows) {
+ const symbol = String(row.symbol || '').toUpperCase().trim();
+ const quantity = positive(row.quantity);
+ const buyPrice = positive(row.buyPrice);
+ if (!SYMBOL.test(symbol)) throw bad('One row has an invalid NSE symbol: ' + symbol);
+ if (!quantity || !buyPrice) throw bad('One row is missing a quantity or average price: ' + symbol);
+ const existing = portfolio.holdings.find(h => h.memberId === member.id && h.symbol === symbol);
+ if (existing) {
+ existing.quantity = quantity;
+ existing.buyPrice = buyPrice;
+ if (row.name) existing.name = String(row.name).slice(0, 80);
+ updated += 1;
+ } else {
+ portfolio.holdings.push({ id: crypto.randomUUID(), memberId: member.id, symbol, name: String(row.name || '').slice(0, 80), quantity, buyPrice, createdAt: new Date().toISOString() });
+ added += 1;
+ }
+ }
+ message = 'portfolio: import ' + added + ' added, ' + updated + ' updated for ' + member.name;
+ portfolio.imported = { added, updated };
+ return portfolio;
+ }
+
  if (action === 'snapshot') {
  const day = String(body.day || '');
  const value = positive(body.value);
@@ -552,7 +581,9 @@ module.exports = async (req, res) => {
  throw bad('Unknown operation.');
  }, message);
 
- return res.status(200).json(publicState(next));
+ const response = publicState(next);
+ if (next && next.imported) { response.imported = next.imported; delete next.imported; }
+ return res.status(200).json(response);
  } catch (error) {
  return res.status(error.status || 500).json({ error: error.message || 'Something went wrong', code: error.code });
  }
