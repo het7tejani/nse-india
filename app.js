@@ -35,7 +35,9 @@ function showPage(name){
  const map={overview:'pageOverview',people:'pagePeople',person:'pagePerson',holdings:'pageHoldings',sectors:'pageSectors',history:'pageHistory'};
  $(map[name]||'pageOverview').hidden=false;
  const nav={overview:'navOverview',people:'navPeople',person:'navPeople',holdings:'navHoldings',sectors:'navSectors',history:'navHistory'};
+ const bottom={overview:'bnavOverview',people:'bnavPeople',person:'bnavPeople',holdings:'bnavHoldings',sectors:'bnavSectors',history:'bnavHistory'};
  for(const key of ['navOverview','navPeople','navHoldings','navSectors','navHistory'])$(key).classList.toggle('active',nav[name]===key);
+ for(const key of ['bnavOverview','bnavPeople','bnavHoldings','bnavSectors','bnavHistory']){const el=$(key);if(el)el.classList.toggle('active',bottom[name]===key)}
  document.title=(name==='overview'?'Portfolio':name[0].toUpperCase()+name.slice(1))+' | NSE';
 }
 document.addEventListener('click',event=>{
@@ -105,6 +107,7 @@ $('authForm').onsubmit=async event=>{
   else $('authError').textContent=await describe(error);
  }finally{$('authSubmit').disabled=false}
 };
+$('bnavLogout').onclick=()=>$('signOut').click();
 $('signOut').onclick=async()=>{try{await api('/api/app',{method:'POST',body:JSON.stringify({action:'logout'})})}catch{}await showSession(false)};
 
 // ---------- rendering ----------
