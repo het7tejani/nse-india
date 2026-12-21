@@ -1,0 +1,10 @@
+{
+  "rewrites": [
+    { "source": "/overview", "destination": "/index.html" },
+    { "source": "/people", "destination": "/index.html" },
+    { "source": "/people/:id", "destination": "/index.html" },
+    { "source": "/holdings", "destination": "/index.html" },
+    { "source": "/sectors", "destination": "/index.html" },
+    { "source": "/history", "destination": "/index.html" }
+  ]
+}

@@ -1,6 +1,6 @@
 // Cache only the static app shell. Quotes, search, configuration and all auth/data
 // requests always use the network; an offline shell never shows stale portfolio data.
-const CACHE_NAME = 'portfolio-shell-v2';
+const CACHE_NAME = 'portfolio-shell-v3';
 const SHELL_URL = new URL('/', self.registration.scope).href;
 const SHELL_ASSETS = [SHELL_URL, new URL('/manifest.json', self.registration.scope).href,
   new URL('/icon.svg', self.registration.scope).href];
@@ -18,7 +18,9 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.mode !== 'navigate' || request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin || url.pathname !== '/' || url.search) return;
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const isRoute = ['/', '/overview', '/people', '/holdings', '/sectors', '/history'].includes(path) || /^\/people\/[\w-]+$/.test(path);
+  if (url.origin !== self.location.origin || !isRoute || url.search) return;
   event.respondWith(fetch(request).then(response => {
     if (response.ok && response.type === 'basic') {
       const copy = response.clone();
