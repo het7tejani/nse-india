@@ -603,10 +603,11 @@ module.exports = async (req, res) => {
  if (action === 'snapshot') {
  const day = String(body.day || '');
  const value = positive(body.value);
+ const invested = positive(body.invested);
  const groupId = String(body.groupId || '');
  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !value) throw bad('Invalid snapshot.');
  if (portfolio.snapshots.some(s => s.day === day && (s.groupId || '') === groupId)) return portfolio;
- portfolio.snapshots.push({ day, value, groupId });
+ portfolio.snapshots.push(invested ? { day, value, invested, groupId } : { day, value, groupId });
  if (portfolio.snapshots.length > 800) portfolio.snapshots = portfolio.snapshots.slice(-800);
  message = 'portfolio: record value for ' + day;
  return portfolio;
