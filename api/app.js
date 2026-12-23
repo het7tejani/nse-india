@@ -20,7 +20,7 @@ const LEGACY_PATH = process.env.DATA_PATH || 'nse-portfolio/state.json';
 const SCRYPT = { N: 32768, r: 8, p: 1, keylen: 32, maxmem: 96 * 1024 * 1024 };
 const COOKIE = 'np_session';
 const MAX_AGE = 30 * 24 * 3600;
-const SYMBOL = /^[A-Z0-9][A-Z0-9&-]{0,19}(\.NS)?$/;
+const SYMBOL = /^[A-Z0-9][A-Z0-9&-]{0,19}(\.(NS|BO))?$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 function configured() {
@@ -276,7 +276,7 @@ function publicUser(user) {
 function publicState(portfolio) {
  return {
  members: portfolio.members.map(m => ({ id: m.id, name: m.name, createdAt: m.createdAt })),
- holdings: portfolio.holdings.map(h => ({ id: h.id, memberId: h.memberId, symbol: h.symbol, name: h.name || '', quantity: h.quantity, buyPrice: h.buyPrice, createdAt: h.createdAt })),
+ holdings: portfolio.holdings.map(h => ({ id: h.id, memberId: h.memberId, symbol: h.symbol, name: h.name || '', exchange: /\.BO$/i.test(String(h.symbol)) ? 'BSE' : 'NSE', quantity: h.quantity, buyPrice: h.buyPrice, createdAt: h.createdAt })),
  sales: portfolio.sales.slice().sort((a, b) => String(b.sold_at).localeCompare(String(a.sold_at))),
  snapshots: portfolio.snapshots.slice().sort((a, b) => String(a.day).localeCompare(String(b.day)))
  };
@@ -473,10 +473,13 @@ module.exports = async (req, res) => {
  if (action === 'add') {
  const member = memberById(body.memberId);
  if (!member) throw bad('Choose which person this holding belongs to.');
- const symbol = String(body.symbol || '').toUpperCase().trim();
+ let symbol = String(body.symbol || '').toUpperCase().trim();
+ const exchange = String(body.exchange || '').toUpperCase().trim();
+ if (exchange === 'BSE' && /\.NS$/.test(symbol)) symbol = symbol.replace(/\.NS$/, '.BO');
+ if (exchange === 'NSE' && /\.BO$/.test(symbol)) symbol = symbol.replace(/\.BO$/, '.NS');
  const quantity = positive(body.quantity);
  const buyPrice = positive(body.buyPrice);
- if (!SYMBOL.test(symbol)) throw bad('Enter a valid NSE symbol.');
+ if (!SYMBOL.test(symbol)) throw bad('Enter a valid NSE or BSE symbol.');
  if (!quantity || !buyPrice) throw bad('Enter a quantity and a buy price above zero.');
  if (portfolio.holdings.some(h => h.symbol === symbol && h.memberId === member.id)) throw bad('That stock is already in ' + member.name + "'s holdings.", 409);
  portfolio.holdings.push({ id: crypto.randomUUID(), memberId: member.id, symbol, name: String(body.name || '').slice(0, 80), quantity, buyPrice, createdAt: new Date().toISOString() });
@@ -526,10 +529,13 @@ module.exports = async (req, res) => {
  if (rows.length > 500) throw bad('Import at most 500 holdings at a time.');
  let added = 0, updated = 0;
  for (const row of rows) {
- const symbol = String(row.symbol || '').toUpperCase().trim();
+ let symbol = String(row.symbol || '').toUpperCase().trim();
+ const rowExchange = String(row.exchange || '').toUpperCase().trim();
+ if (/BSE|BOMBAY/.test(rowExchange) && !/NSE|NATIONAL|BOTH/.test(rowExchange) && /\.NS$/.test(symbol)) symbol = symbol.replace(/\.NS$/, '.BO');
+ if (/NSE|NATIONAL/.test(rowExchange) && /\.BO$/.test(symbol)) symbol = symbol.replace(/\.BO$/, '.NS');
  const quantity = positive(row.quantity);
  const buyPrice = positive(row.buyPrice);
- if (!SYMBOL.test(symbol)) throw bad('One row has an invalid NSE symbol: ' + symbol);
+ if (!SYMBOL.test(symbol)) throw bad('One row has an invalid symbol: ' + symbol);
  if (!quantity || !buyPrice) throw bad('One row is missing a quantity or average price: ' + symbol);
  const existing = portfolio.holdings.find(h => h.memberId === member.id && h.symbol === symbol);
  if (existing) {
