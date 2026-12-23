@@ -8,6 +8,7 @@ const pct=n=>`${n>=0?'+':''}${n.toFixed(2)}%`;
 const money=n=>`${n>0?'+':''}${fmt.format(n)}`;
 const lakh=n=>{const v=Number(n)||0;return v>=10000000?`₹${(v/10000000).toFixed(2)} Cr`:v>=100000?`₹${(v/100000).toFixed(2)} L`:`₹${Math.round(v).toLocaleString('en-IN')}`};
 let members=[],holdings=[],quotes={},sales=[],sectors={},snapshots=[];
+let groups=[],currentGroupId='',allMembers=[],allHoldings=[],allSales=[],allSnapshots=[];
 let salesError='',snapshotError='';let sellIndex=null;let loading=false;let lastUpdate=null;let editing=null;let timer;let selectedStock=null,searchSeq=0,searchTimer;
 let pendingHoldingAfterPerson=false;
 const $=id=>document.getElementById(id);
@@ -59,11 +60,15 @@ async function loadHoldings(){
   $('status').textContent='Could not load holdings: '+explain(error);$('dot').className='dot bad';return;
  }
  if(epoch!==authEpoch)return;
- members=(data.members||[]).map(m=>({id:m.id,name:m.name}));
- holdings=(data.holdings||[]).map(row=>({id:row.id,memberId:row.memberId,symbol:row.symbol,quantity:Number(row.quantity),buyPrice:Number(row.buyPrice)}));
- sales=(data.sales||[]).map(x=>({id:x.id,memberId:x.memberId,symbol:x.symbol,quantity:Number(x.quantity),buy_price:Number(x.buy_price),sell_price:Number(x.sell_price),sold_at:x.sold_at}));
- snapshots=(data.snapshots||[]).map(x=>({market_day:x.day,value:Number(x.value)}));
+ groups=(data.groups||[]).map(g=>({id:g.id,name:g.name}));
+ allMembers=(data.members||[]).map(m=>({id:m.id,name:m.name,groupId:m.groupId||''}));
+ allHoldings=(data.holdings||[]).map(row=>({id:row.id,memberId:row.memberId,symbol:row.symbol,name:row.name||'',quantity:Number(row.quantity),buyPrice:Number(row.buyPrice)}));
+ allSales=(data.sales||[]).map(x=>({id:x.id,memberId:x.memberId,symbol:x.symbol,quantity:Number(x.quantity),buy_price:Number(x.buy_price),sell_price:Number(x.sell_price),sold_at:x.sold_at}));
+ allSnapshots=(data.snapshots||[]).map(x=>({market_day:x.day,value:Number(x.value),groupId:x.groupId||''}));
+ scopeToGroup();
  salesError='';snapshotError='';quotes={};lastUpdate=null;
+ fillGroupSwitch();
+ if(groups.length>1&&!savedGroup())pickGroup();
  await loadSectors();render();refresh();loadResearch();
 }
 async function showSession(signedIn,account){
@@ -71,6 +76,7 @@ async function showSession(signedIn,account){
  $('bootStatus').hidden=true;$('authPanel').hidden=!!user;$('dashboard').hidden=!user;$('publicHeader').hidden=!!user;
  $('sidebarName').textContent=user?(user.name||'Your portfolio'):'';$('sidebarEmail').textContent=user?(user.email||''):'';
  document.body.classList.toggle('signed-out',!user);
+ if(!user){const dlg=$('groupDialog');if(dlg&&dlg.open)dlg.close()}
  if(user){render();await loadHoldings()}else{$('authPassword').value='';$('authCode').value='';render()}
 }
 function setAuthMode(mode){
@@ -113,6 +119,46 @@ $('bnavLogout').onclick=()=>$('signOut').click();
 $('signOut').onclick=async()=>{try{await api('/api/app',{method:'POST',body:JSON.stringify({action:'logout'})})}catch{}await showSession(false)};
 
 // ---------- rendering ----------
+function groupStore(){return 'np_group:'+(user&&user.email?user.email:'default')}
+function savedGroup(){try{return localStorage.getItem(groupStore())||''}catch{return ''}}
+function saveGroup(id){try{localStorage.setItem(groupStore(),id)}catch{}}
+function scopeToGroup(){
+ if(!groups.length){currentGroupId='';members=[];holdings=[];sales=[];snapshots=[];return}
+ if(!groups.some(g=>g.id===currentGroupId)){
+  const saved=savedGroup();
+  currentGroupId=groups.some(g=>g.id===saved)?saved:groups[0].id;
+ }
+ members=allMembers.filter(m=>m.groupId===currentGroupId);
+ const ids=new Set(members.map(m=>m.id));
+ holdings=allHoldings.filter(h=>ids.has(h.memberId));
+ sales=allSales.filter(x=>ids.has(x.memberId));
+ snapshots=allSnapshots.filter(s=>(s.groupId||'')===currentGroupId);
+}
+function fillGroupSwitch(){
+ const select=$('groupSwitch');if(!select)return;
+ select.replaceChildren();
+ for(const group of groups){const option=document.createElement('option');option.value=group.id;option.textContent=group.name;select.append(option)}
+ select.value=currentGroupId;
+ select.onchange=()=>{currentGroupId=select.value;saveGroup(currentGroupId);quotes={};researchState='idle';for(const key of Object.keys(research))delete research[key];scopeToGroup();render();refresh();loadResearch()};
+}
+function pickGroup(){
+ const dialog=$('groupDialog');if(!dialog||!groups.length)return;
+ const list=$('groupChoices');list.replaceChildren();
+ for(const group of groups){
+  const people=allMembers.filter(m=>m.groupId===group.id).length;
+  const button=document.createElement('button');button.type='button';button.className='group-choice';
+  const name=document.createElement('span');name.textContent=group.name;
+  const count=document.createElement('small');count.textContent=people+' '+(people===1?'person':'people');
+  button.append(name,count);
+  button.onclick=()=>{currentGroupId=group.id;saveGroup(group.id);scopeToGroup();dialog.close();fillGroupSwitch();render();refresh();loadResearch()};
+  list.append(button);
+ }
+ const foot=document.createElement('div');foot.className='group-foot';
+ const create=document.createElement('button');create.type='button';create.className='linkbtn';create.textContent='Create another group';
+ create.onclick=()=>{dialog.close();openNewGroup()};
+ foot.append(create);list.append(foot);
+ if(!dialog.open)dialog.showModal();
+}
 function memberName(id){const m=members.find(x=>x.id===id);return m?m.name:'—'}
 function baseSymbol(symbol){return String(symbol||'').replace(/\.(NS|BO)$/,'')}
 function exchangeOf(h){return /\.BO$/i.test(String(h&&h.symbol||''))?'BSE':'NSE'}
@@ -694,6 +740,24 @@ function openPerson(member){
  $('personDialog').showModal();
  $('personName').focus();
 }
+function openNewGroup(){
+ $('newGroupForm').reset();$('newGroupError').textContent='';
+ $('newGroupDialog').showModal();$('newGroupName').focus();
+}
+$('addGroupBtn').onclick=openNewGroup;
+$('newGroupClose').onclick=$('newGroupCancel').onclick=()=>$('newGroupDialog').close();
+$('newGroupForm').onsubmit=async event=>{
+ event.preventDefault();
+ const name=$('newGroupName').value.trim();
+ if(!name){$('newGroupError').textContent='Enter a name.';return}
+ $('newGroupSave').disabled=true;
+ try{
+  const result=await api('/api/app',{method:'POST',body:JSON.stringify({action:'addGroup',name})});
+  if(result&&result.createdGroupId){currentGroupId=result.createdGroupId;saveGroup(currentGroupId)}
+  $('newGroupDialog').close();await loadHoldings();fillGroupSwitch();
+ }catch(error){$('newGroupError').textContent=explain(error)}
+ finally{$('newGroupSave').disabled=false}
+};
 $('addPerson').onclick=()=>openPerson(null);
 $('personRename').onclick=()=>{const route=currentRoute();if(route.name!=='person')return;const member=members.find(m=>m.id===route.id);if(member)openPerson(member)};
 $('personDelete').onclick=async()=>{
@@ -712,7 +776,7 @@ $('personForm').onsubmit=async event=>{
  if(!name){$('personError').textContent='Enter a name.';return}
  $('personSave').disabled=true;
  try{
-  const body=editingPerson?{action:'renameMember',memberId:editingPerson.id,name}:{action:'addMember',name};
+  const body=editingPerson?{action:'renameMember',memberId:editingPerson.id,name}:{action:'addMember',name,groupId:currentGroupId};
   await api('/api/app',{method:'POST',body:JSON.stringify(body)});
   $('personDialog').close();await loadHoldings();
   if(pendingHoldingAfterPerson){pendingHoldingAfterPerson=false;open()}
@@ -793,7 +857,7 @@ async function recordSnapshot(){
  if(day!==p.day||latest.some(q=>istParts(new Date(q.asOf)).day!==day)||epoch!==authEpoch)return;
  const value=holdings.reduce((sum,h)=>sum+h.quantity*quotes[h.symbol].price,0);
  if(snapshots.some(x=>x.market_day===day))return;
- try{await api('/api/app',{method:'POST',body:JSON.stringify({action:'snapshot',day,value})});if(epoch===authEpoch){snapshots.push({market_day:day,value});drawChart()}}catch{}
+ try{await api('/api/app',{method:'POST',body:JSON.stringify({action:'snapshot',day,value,groupId:currentGroupId})});if(epoch===authEpoch){snapshots.push({market_day:day,value,groupId:currentGroupId});drawChart()}}catch{}
 }
 
 
