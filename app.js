@@ -16,7 +16,7 @@ async function api(path,options){const response=await fetch(path,Object.assign({
 async function describe(error){const msg=explain(error);if(!navigator.onLine)return 'You are offline. Reconnect and try again.';if(/failed to fetch|networkerror|load failed|network request failed/i.test(msg))return 'Could not reach the portfolio service. Check your connection and try again.';return msg}
 
 // ---------- routes ----------
-const ROUTES=['overview','people','holdings','sectors','history'];
+const ROUTES=['overview','action','target','people','holdings','sectors','history'];
 function currentRoute(){
  const path=location.pathname.replace(/\/+$/,'')||'/';
  if(path==='/'||path==='/overview')return {name:'overview'};
@@ -32,13 +32,13 @@ function navigate(path,replace){
  history[replace?'replaceState':'pushState']({},'',path);render();
 }
 function showPage(name){
- for(const id of ['pageOverview','pagePeople','pagePerson','pageHoldings','pageSectors','pageHistory'])$(id).hidden=true;
- const map={overview:'pageOverview',people:'pagePeople',person:'pagePerson',holdings:'pageHoldings',sectors:'pageSectors',history:'pageHistory'};
+ for(const id of ['pageOverview','pageAction','pageTarget','pagePeople','pagePerson','pageHoldings','pageSectors','pageHistory'])$(id).hidden=true;
+ const map={overview:'pageOverview',action:'pageAction',target:'pageTarget',people:'pagePeople',person:'pagePerson',holdings:'pageHoldings',sectors:'pageSectors',history:'pageHistory'};
  $(map[name]||'pageOverview').hidden=false;
- const nav={overview:'navOverview',people:'navPeople',person:'navPeople',holdings:'navHoldings',sectors:'navSectors',history:'navHistory'};
- const bottom={overview:'bnavOverview',people:'bnavPeople',person:'bnavPeople',holdings:'bnavHoldings',sectors:'bnavSectors',history:'bnavHistory'};
- for(const key of ['navOverview','navPeople','navHoldings','navSectors','navHistory'])$(key).classList.toggle('active',nav[name]===key);
- for(const key of ['bnavOverview','bnavPeople','bnavHoldings','bnavSectors','bnavHistory']){const el=$(key);if(el)el.classList.toggle('active',bottom[name]===key)}
+ const nav={overview:'navOverview',action:'navAction',target:'navTarget',people:'navPeople',person:'navPeople',holdings:'navHoldings',sectors:'navSectors',history:'navHistory'};
+ const bottom={overview:'bnavOverview',action:'bnavAction',target:'bnavTarget',people:'bnavPeople',person:'bnavPeople',holdings:'bnavHoldings',sectors:'bnavSectors',history:'bnavHistory'};
+ for(const key of ['navOverview','navAction','navTarget','navPeople','navHoldings','navSectors','navHistory'])$(key).classList.toggle('active',nav[name]===key);
+ for(const key of ['bnavOverview','bnavAction','bnavTarget','bnavPeople','bnavHoldings','bnavSectors','bnavHistory']){const el=$(key);if(el)el.classList.toggle('active',bottom[name]===key)}
  document.title=(name==='overview'?'Portfolio':name[0].toUpperCase()+name.slice(1))+' | Holdings';
 }
 document.addEventListener('click',event=>{
@@ -64,7 +64,7 @@ async function loadHoldings(){
  sales=(data.sales||[]).map(x=>({id:x.id,memberId:x.memberId,symbol:x.symbol,quantity:Number(x.quantity),buy_price:Number(x.buy_price),sell_price:Number(x.sell_price),sold_at:x.sold_at}));
  snapshots=(data.snapshots||[]).map(x=>({market_day:x.day,value:Number(x.value)}));
  salesError='';snapshotError='';quotes={};lastUpdate=null;
- await loadSectors();render();refresh();
+ await loadSectors();render();refresh();loadResearch();
 }
 async function showSession(signedIn,account){
  authEpoch++;user=signedIn?(account||{name:'',email:''}):null;members=[];holdings=[];quotes={};sales=[];sectors={};snapshots=[];lastUpdate=null;
@@ -389,6 +389,218 @@ function renderMovers(){
  paintMovers($('gainersBody'),rows.filter(r=>r.change>0).sort((a,b)=>b.change-a.change).slice(0,10),'No gainers today yet.');
  paintMovers($('losersBody'),rows.filter(r=>r.change<0).sort((a,b)=>a.change-b.change).slice(0,10),'No losers today yet.');
 }
+// ---------- research, action and target ----------
+const research={};
+let markets=[],researchAt=null,researchState='idle',researchError='';
+function researchSymbols(){return [...new Set(holdings.map(h=>h.symbol))]}
+async function loadResearch(force){
+ const symbols=researchSymbols();
+ if(!symbols.length){researchState='idle';return}
+ if(!force&&researchState==='loading')return;
+ researchState='loading';researchError='';render();
+ const next={};
+ for(let i=0;i<symbols.length;i+=12){
+  try{
+   const response=await fetch('/api/research?symbols='+encodeURIComponent(symbols.slice(i,i+12).join(',')),{cache:'no-store'});
+   if(!response.ok)throw Error('Research service HTTP '+response.status);
+   const data=await response.json();
+   for(const stock of data.stocks||[])next[stock.symbol]=stock;
+   if(Array.isArray(data.markets)&&data.markets.length)markets=data.markets;
+  }catch(error){researchError=error.message||'Research unavailable'}
+ }
+ for(const key of Object.keys(research))if(!symbols.includes(key))delete research[key];
+ Object.assign(research,next);
+ researchAt=new Date();researchState='done';render();
+}
+function researchAge(){
+ if(!researchAt)return researchState==='loading'?'loading research…':'no research yet';
+ const minutes=Math.round((Date.now()-researchAt.getTime())/60000);
+ if(minutes<1)return 'research updated just now';
+ if(minutes<60)return `research updated ${minutes} min ago`;
+ const hours=Math.round(minutes/60);
+ return `research updated ${hours} h ago`;
+}
+function growthOf(stock){
+ const candidates=[stock?.growth?.longRun,stock?.growth?.nextYear,stock?.growth?.earnings,stock?.growth?.revenue];
+ for(const value of candidates)if(Number.isFinite(value))return Math.min(0.30,Math.max(0.02,value));
+ return 0.10;
+}
+function targetsOf(stock){
+ if(!stock||!stock.ok||!Number.isFinite(stock.price))return null;
+ const growth=growthOf(stock);
+ const analyst=Number.isFinite(stock.analyst?.mean)&&stock.analyst.mean>0&&(stock.analyst.count||0)>=2;
+ const first=analyst?stock.analyst.mean:stock.price*(1+growth);
+ const targets={1:first};
+ for(let year=2;year<=5;year++)targets[year]=first*Math.pow(1+growth,year-1);
+ return {targets,growth,analyst,count:stock.analyst?.count||0,mean:stock.analyst?.mean||null};
+}
+function pathNow(target,growth,year){return target/Math.pow(1+growth,year)}
+function trackOf(price,first,growth){
+ const path=pathNow(first,growth,1);
+ if(!Number.isFinite(path)||!path)return 'track';
+ const ratio=price/path;
+ return ratio>=1.05?'ahead':ratio<=0.95?'behind':'track';
+}
+function trackLabel(kind){return kind==='ahead'?'Ahead':kind==='behind'?'Behind':'On track'}
+function actionFor(h){
+ const stock=research[h.symbol],quote=quoteOf(h);
+ if(!stock||!stock.ok||!quote){
+  return {kind:'hold',tag:'Hold',line:`No research has come back for ${baseSymbol(h.symbol)} yet, so there is no call on it today.`,basis:'Research pending.'};
+ }
+ const price=quote.price,built=targetsOf(stock);
+ if(!built)return {kind:'hold',tag:'Hold',line:`No usable research for ${baseSymbol(h.symbol)} right now.`,basis:'Research pending.'};
+ const {targets,growth,analyst,count}=built,first=targets[1];
+ const upside=(first-price)/price;
+ const avg=h.buyPrice;
+ const weak=/^(sell|underperform|strong_sell)$/.test(String(stock.analyst?.key||''))||(Number.isFinite(stock.analyst?.score)&&stock.analyst.score>=3.6);
+ const basis=[analyst?`${count} analyst${count===1?'':'s'} · mean target ${fmt.format(first)}`:`model target ${fmt.format(first)} (no analyst consensus)`,
+  `${pct(upside*100)} to the 1-year target`,
+  `growth basis ${pct(growth*100)} a year`,
+  Number.isFinite(stock.range?.ma200)?`200-day average ${fmt.format(stock.range.ma200)}`:'',
+  stock.fetchedAt?`researched ${new Date(stock.fetchedAt).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short'})}`:''].filter(Boolean).join(' · ');
+ const who=memberName(h.memberId),name=baseSymbol(h.symbol);
+ if(upside<=0.02||weak){
+  return {kind:'exit',tag:'Exit',line:`${who}'s holding in ${name} is ${pct((price-avg)/avg*100)} against the buy price and sits ${pct(upside*100)} from its 1-year target${weak?', with the analyst view negative':''}. Over a two-year view, exiting is the better call.`,basis};
+ }
+ if(upside>=0.10&&price<avg){
+  const targetAvg=Math.max(price*1.02,Math.min(avg*0.98,first/1.15));
+  const amount=h.quantity*(targetAvg-avg)/(1-targetAvg/price);
+  const shares=amount/price;
+  return {kind:'average',tag:'Average',line:`${who}'s holding in ${name} needs averaging here, at around ${fmt.format(price)}, so that your long-term target is met. Add about ${fmt.format(amount)} (${shares.toFixed(shares<1?2:0)} shares at ${fmt.format(price)}) to bring the average from ${fmt.format(avg)} to ${fmt.format(targetAvg)}.`,basis,amount};
+ }
+ if(price>first*1.05){
+  return {kind:'trim',tag:'Trim',line:`${who}'s holding in ${name} is trading above its 1-year target. Book part of the profit and keep the rest for the long-term target.`,basis};
+ }
+ return {kind:'hold',tag:'Hold',line:`${who}'s holding in ${name} is above your buy price and still ${pct(upside*100)} below its 1-year target. Hold it, no money needed today.`,basis};
+}
+function renderMarkets(){
+ const root=$('marketStrip');if(!root)return;root.replaceChildren();
+ for(const item of markets){
+  if(!item||!item.ok)continue;
+  const chip=document.createElement('div');chip.className='market-chip';
+  const label=document.createElement('b');label.textContent=item.label;
+  const price=document.createElement('span');price.textContent=fmt.format(item.price);
+  const change=document.createElement('span');change.className=item.changePct>0?'positive':item.changePct<0?'negative':'';change.textContent=pct(item.changePct);
+  chip.append(label,price,change);root.append(chip);
+ }
+}
+function renderWeights(){
+ const total=holdings.reduce((sum,h)=>sum+(quoteOf(h)?h.quantity*quoteOf(h).price:0),0);
+ const byStock=new Map(),byPerson=new Map();
+ for(const h of holdings){
+  const q=quoteOf(h);if(!q)continue;
+  const value=h.quantity*q.price;
+  const s=byStock.get(h.symbol)||{name:(q.name||h.name||baseSymbol(h.symbol)),value:0,people:new Set()};
+  s.value+=value;s.people.add(memberName(h.memberId));byStock.set(h.symbol,s);
+  byPerson.set(h.memberId,(byPerson.get(h.memberId)||0)+value);
+ }
+ const paint=(root,rows)=>{
+  if(!root)return;root.replaceChildren();
+  if(!rows.length){root.textContent='Nothing priced yet.';return}
+  for(const row of rows){
+   const line=document.createElement('div');line.className='wrow';
+   const left=document.createElement('div');
+   const name=document.createElement('div');name.textContent=row.label;
+   const sub=document.createElement('div');sub.className='stock-sub';sub.textContent=row.sub||'';
+   const bar=document.createElement('div');bar.className='wbar';
+   const fill=document.createElement('i');fill.style.width=Math.max(1,Math.min(100,row.share*100))+'%';
+   bar.append(fill);
+   left.append(name,sub,bar);
+   const pctCell=document.createElement('div');pctCell.className='num';pctCell.textContent=(row.share*100).toFixed(1)+'%';
+   line.append(left,pctCell);root.append(line);
+  }
+ };
+ paint($('weightStocks'),[...byStock.entries()].map(([symbol,s])=>({label:s.name,sub:baseSymbol(symbol)+' · '+[...s.people].join(', '),share:total?s.value/total:0})).sort((a,b)=>b.share-a.share).slice(0,12));
+ paint($('weightPeople'),[...byPerson.entries()].map(([id,value])=>({label:memberName(id),sub:fmt.format(value),share:total?value/total:0})).sort((a,b)=>b.share-a.share));
+}
+function renderAction(){
+ renderMarkets();renderWeights();
+ const list=$('actionList');if(!list)return;list.replaceChildren();
+ const calls=holdings.map(h=>({h,action:actionFor(h)}));
+ const review=calls.filter(c=>c.action.kind!=='hold');
+ const order={exit:0,average:1,trim:2,hold:3};
+ calls.sort((a,b)=>(order[a.action.kind]-order[b.action.kind])||(a.h.symbol<b.h.symbol?-1:1));
+ for(const {h,action} of calls){
+  const row=document.createElement('div');row.className='act';
+  const head=document.createElement('div');head.className='act-head';
+  const who=document.createElement('div');who.className='act-who';
+  who.textContent=(quoteOf(h)?.name)||h.name||baseSymbol(h.symbol);
+  const sub=document.createElement('span');sub.textContent=memberName(h.memberId)+' · '+exchangeOf(h)+' · '+h.quantity+' @ '+fmt.format(h.buyPrice);
+  who.append(sub);
+  const tag=document.createElement('span');tag.className='act-tag '+action.kind;tag.textContent=action.tag;
+  head.append(who,tag);
+  const line=document.createElement('p');line.className='act-line';line.textContent=action.line;
+  const basis=document.createElement('p');basis.className='act-basis';basis.textContent=action.basis;
+  row.append(head,line,basis);list.append(row);
+ }
+ const scripts=researchSymbols().length;
+ $('actionScripts').textContent=String(scripts);
+ $('actionScriptsNote').textContent=`Across ${members.length} ${members.length===1?'person':'people'}`;
+ const t=totals(holdings);
+ $('actionInvested').textContent=fmt.format(t.invested);
+ $('actionInvestedNote').textContent=lakh(t.invested)+' at average buy price';
+ $('actionValue').textContent=t.priced?fmt.format(t.current):'—';
+ $('actionValueNote').textContent=t.priced?lakh(t.current)+' right now':'Waiting for prices';
+ $('actionCount').textContent=String(review.length);
+ $('actionCountNote').textContent=review.length?'Averaging, trimming or exit calls':'Nothing to change today';
+ $('actionNote').textContent=researchError?('Research unavailable: '+researchError):researchAge();
+}
+function renderTarget(){
+ const body=$('targetBody');if(!body)return;body.replaceChildren();
+ const note=$('targetNote');
+ if(note)note.textContent=researchError?('Research unavailable: '+researchError):researchAge();
+ if(!holdings.length){body.textContent='Add a holding to see its target.';return}
+ const head=document.createElement('div');head.className='thead';
+ for(const [text,cls] of [['Stock',''],['Qty',''],['Avg buy',''],['Price',''],['P&L',''],['P&L %',''],['1 year',''],['2 year',''],['3 year',''],['4 year',''],['5 year',''],['Trend','']]){
+  const s=document.createElement('span');s.textContent=text;if(cls)s.className=cls;head.append(s);
+ }
+ body.append(head);
+ for(const h of holdings){
+  const q=quoteOf(h),stock=research[h.symbol],built=targetsOf(stock);
+  const row=document.createElement('div');row.className='trow';
+  const name=document.createElement('div');name.className='t-stock';
+  const title=document.createElement('span');title.className='stock-name';title.textContent=(q?.name)||h.name||baseSymbol(h.symbol);
+  const sub=document.createElement('span');sub.className='stock-sub';
+  const badge=document.createElement('span');badge.className='exch';badge.textContent=exchangeOf(h);
+  sub.append(badge,document.createTextNode(baseSymbol(h.symbol)+' · '+memberName(h.memberId)));
+  name.append(title,sub);
+  row.append(name);
+  const price=q?q.price:null;
+  const pnl=q?(q.price-h.buyPrice)*h.quantity:null;
+  const pnlPct=q?((q.price-h.buyPrice)/h.buyPrice*100):null;
+  const add=(text,label,cls)=>{
+   const span=document.createElement('span');span.className='tcell '+(cls||'');span.dataset.label=label;span.textContent=text;row.append(span);return span;
+  };
+  add(String(h.quantity),'Qty');
+  add(fmt.format(h.buyPrice),'Avg buy');
+  add(price?fmt.format(price):'—','Price');
+  add(pnl===null?'—':money(pnl),'P&L',pnl>0?'positive':pnl<0?'negative':'');
+  add(pnlPct===null?'—':pct(pnlPct),'P&L %',pnlPct>0?'positive':pnlPct<0?'negative':'');
+  if(built&&price){
+   for(let year=1;year<=5;year++){
+    const target=built.targets[year];
+    const upside=(target-price)/price*100;
+    add(fmt.format(target),year+' year',upside>0?'positive':'negative');
+   }
+   const kind=trackOf(price,built.targets[1],built.growth);
+   const state=document.createElement('span');
+   state.className='t-state';
+   const tag=document.createElement('span');tag.className='tstate '+kind;tag.textContent=trackLabel(kind);
+   state.append(tag);
+   const basis=document.createElement('span');basis.className='stock-sub';basis.style.marginTop='3px';
+   basis.textContent=built.analyst?`${built.count} analysts`:`model · ${pct(built.growth*100)}/yr`;
+   state.append(basis);
+   row.append(state);
+  }else{
+   for(let year=1;year<=5;year++)add('—',year+' year');
+   const state=document.createElement('span');state.className='t-state';
+   const tag=document.createElement('span');tag.className='tstate track';tag.textContent='No data';
+   state.append(tag);row.append(state);
+  }
+  body.append(row);
+ }
+}
+
 function render(){
  if(!user){showPage('overview');return}
  const route=currentRoute();
@@ -398,6 +610,8 @@ function render(){
  renderPeople();
  renderHoldings();
  renderSectors();
+ renderAction();
+ renderTarget();
  renderSalesInto('saleRows','realizedTotal',sales);
  drawChart();
  if(route.name==='person')renderPerson(route);
@@ -1002,6 +1216,8 @@ $('importForm').onsubmit=async event=>{
 };
 
 $('refresh').onclick=refresh;
+if($('researchRefresh'))$('researchRefresh').onclick=()=>loadResearch(true);
+if($('researchRefresh2'))$('researchRefresh2').onclick=()=>loadResearch(true);
 render();init();
 timer=setInterval(()=>{if(user&&!document.hidden&&marketOpen())refresh()},60_000);
 // An installed app must not keep running an old build: check for a new service

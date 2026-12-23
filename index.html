@@ -104,6 +104,47 @@ a:hover{text-decoration:underline}
 .chart-wrap{height:190px;position:relative;padding:10px 0 0}
 #valueChart{width:100%;height:100%;display:block}
 
+
+/* ---------- action and target ---------- */
+.market-strip{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0 4px}
+.market-chip{border:1px solid var(--line);border-radius:3px;padding:7px 10px;font-size:12px;display:flex;gap:8px;align-items:baseline}
+.market-chip b{font-weight:500}
+.weights{display:grid;grid-template-columns:1fr 1fr;gap:30px}
+.mini-head{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);padding:6px 0;border-bottom:1px solid var(--line)}
+.wrow{display:grid;grid-template-columns:minmax(0,1fr) 48px;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--soft);font-size:13px}
+.wbar{height:3px;background:var(--soft);border-radius:2px;overflow:hidden;margin-top:4px}
+.wbar i{display:block;height:100%;background:#1a73e8}
+.act{border-bottom:1px solid var(--soft);padding:14px 0}
+.act-head{display:flex;justify-content:space-between;gap:12px;align-items:baseline;flex-wrap:wrap}
+.act-who{font-size:13px;font-weight:500}
+.act-who span{font-weight:400;color:var(--muted);font-size:11px;margin-left:6px}
+.act-tag{font-size:10px;letter-spacing:.04em;text-transform:uppercase;border-radius:2px;padding:2px 6px;border:1px solid var(--line);color:var(--muted)}
+.act-tag.average{color:#137333;border-color:#ceead6;background:#e6f4ea}
+.act-tag.exit{color:#c5221f;border-color:#fad2cf;background:#fce8e6}
+.act-tag.trim{color:#b06000;border-color:#feefc3;background:#fef7e0}
+.act-tag.hold{color:#5f6368}
+.act-line{font-size:13px;line-height:1.55;margin:6px 0 4px}
+.act-basis{font-size:11px;color:var(--muted);line-height:1.6}
+.t-wrap{overflow-x:auto}
+.thead,.trow{display:grid;grid-template-columns:minmax(130px,1.5fr) 78px 84px 84px 96px 66px repeat(5,72px) 84px;gap:8px;align-items:center}
+.thead{font-size:11px;color:var(--muted);padding:8px 0;border-bottom:1px solid var(--line)}
+.thead span:not(:first-child){text-align:right}
+.trow{padding:9px 0;border-bottom:1px solid var(--soft);font-size:12.5px}
+.trow:hover{background:#fafafa}
+.tcell{text-align:right;font-variant-numeric:tabular-nums}
+.tstate{font-size:10px;padding:2px 5px;border-radius:2px;border:1px solid var(--line);text-align:center;display:inline-block}
+.tstate.ahead{color:#137333;border-color:#ceead6;background:#e6f4ea}
+.tstate.behind{color:#c5221f;border-color:#fad2cf;background:#fce8e6}
+.tstate.track{color:#5f6368}
+@media(max-width:900px){.weights{grid-template-columns:1fr}}
+@media(max-width:760px){
+ .thead{display:none}
+ .trow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 16px;padding:13px 0;align-items:start}
+ .trow .t-stock{grid-column:1 / -1}
+ .trow .tcell{display:block;text-align:left;font-size:13px}
+ .trow .tcell::before{content:attr(data-label);display:block;font-size:10px;color:var(--muted);margin-bottom:1px}
+ .trow .t-state{grid-column:1 / -1;text-align:left;margin-top:2px}
+}
 /* ---------- auth ---------- */
 #bootStatus{min-height:60vh;display:grid;place-items:center;color:var(--muted);font-size:12px}
 .auth-panel{min-height:calc(100vh - 58px);display:grid;place-items:center;padding:30px 18px}
@@ -158,8 +199,9 @@ body.signed-out .bottom-nav{display:none!important}
   .table-wrap>.hhead,.table-wrap>.hrow{min-width:830px}
 }
 @media(max-width:860px){
-  .nav{display:none}
-  .topbar{gap:14px;padding:0 16px}
+  .topbar{flex-wrap:wrap;height:auto;gap:8px;padding:9px 14px}
+  .nav{order:3;width:100%;overflow-x:auto;gap:16px;height:auto;padding-bottom:2px}
+  .nav a{font-size:12px;padding:2px 0 4px}
   .workspace{padding:18px 16px 96px}
   .summary{grid-template-columns:repeat(2,minmax(0,1fr))}
   .sum:nth-child(2){border-right:0}
@@ -200,7 +242,7 @@ body.signed-out .bottom-nav{display:none!important}
 <section id="authPanel" class="auth-panel" hidden><div class="auth-card"><div class="modal-head"><h2 id="authTitle">Sign in</h2></div><form id="authForm" class="modal-body"><div class="field" id="nameField" hidden><label for="authName">Name</label><input id="authName" type="text" autocomplete="name" maxlength="60"></div><div class="field"><label for="authEmail">Email</label><input id="authEmail" type="email" autocomplete="email" required></div><div class="field"><label for="authPassword">Password</label><input id="authPassword" type="password" autocomplete="current-password" minlength="8" required></div><div class="field" id="codeField" hidden><label for="authCode">Developer code</label><input id="authCode" type="password" autocomplete="off" inputmode="numeric"><div class="hint">Only needed when creating an account.</div></div><p class="section-note" id="authHint">Sign in with the email and password you registered.</p><p id="authError" class="form-error" role="alert"></p><button class="button" id="authSubmit" type="submit">Sign in</button><p class="section-note" style="margin-top:14px"><button class="linkbtn" type="button" id="authSwitch">New here? Create an account</button></p></form></div></section>
 
 <div id="dashboard" hidden>
-<div class="topbar"><a class="brand" href="/overview" data-route>Holdings</a><nav class="nav" aria-label="Sections"><a data-route href="/overview" id="navOverview">Overview</a><a data-route href="/people" id="navPeople">People</a><a data-route href="/holdings" id="navHoldings">Holdings</a><a data-route href="/sectors" id="navSectors">Sectors</a><a data-route href="/history" id="navHistory">History</a></nav><div class="account"><div class="who"><strong id="sidebarName"></strong><span id="sidebarEmail"></span></div><button class="linkbtn" id="signOut" type="button">Sign out</button></div></div>
+<div class="topbar"><a class="brand" href="/overview" data-route>Holdings</a><nav class="nav" aria-label="Sections"><a data-route href="/overview" id="navOverview">Overview</a><a data-route href="/action" id="navAction">Action</a><a data-route href="/target" id="navTarget">Target</a><a data-route href="/people" id="navPeople">People</a><a data-route href="/holdings" id="navHoldings">Holdings</a><a data-route href="/sectors" id="navSectors">Sectors</a><a data-route href="/history" id="navHistory">History</a></nav><div class="account"><div class="who"><strong id="sidebarName"></strong><span id="sidebarEmail"></span></div><button class="linkbtn" id="signOut" type="button">Sign out</button></div></div>
 <div class="workspace">
 
 <section class="page" id="pageOverview"><div class="page-head" id="overview"><div><h1>Portfolio</h1><p class="sub" id="overviewSub">All people combined</p></div><div class="head-actions"><div class="statusline"><span class="dot" id="dot"></span><span id="status">Waiting for prices</span></div><button class="button secondary" id="exportBtn" type="button">Export</button><button class="button" id="addTop" type="button">Add holding</button></div></div>
@@ -212,6 +254,22 @@ body.signed-out .bottom-nav{display:none!important}
 <div class="sec-head"><h2>Portfolio value</h2><span class="note">One sample per trading day while the app is open</span></div>
 <p class="section-note" id="chartNote">Daily values begin when the app is open during market hours and all holdings have prices.</p>
 <div class="chart-wrap"><canvas id="valueChart" role="img" aria-label="Portfolio value over time"></canvas></div>
+</section>
+
+<section class="page" id="pageAction" hidden><div class="page-head"><div><h1>Action</h1><p class="sub">What to do with each holding, built from the research below.</p></div><div class="head-actions"><button class="button secondary" id="researchRefresh" type="button">Refresh research</button></div></div>
+<section class="summary"><div class="sum"><div class="label">Stocks held</div><div class="value" id="actionScripts">0</div><small id="actionScriptsNote">Across every person</small></div><div class="sum"><div class="label">Invested</div><div class="value" id="actionInvested">₹0.00</div><small id="actionInvestedNote">At average buy price</small></div><div class="sum"><div class="label">Current value</div><div class="value" id="actionValue">₹0.00</div><small id="actionValueNote">All holdings priced</small></div><div class="sum"><div class="label">Actions to review</div><div class="value" id="actionCount">0</div><small id="actionCountNote">Averaging, trimming or exit calls</small></div></section>
+<div id="marketStrip" class="market-strip"></div>
+<div class="sec-head"><h2>Weighting</h2><span class="note">Share of current value</span></div>
+<div class="weights"><div><div class="mini-head"><span>By stock</span><span>Weight</span></div><div id="weightStocks"></div></div><div><div class="mini-head"><span>By person</span><span>Weight</span></div><div id="weightPeople"></div></div></div>
+<div class="sec-head"><h2>Today's actions</h2><span class="note" id="actionNote">Waiting for research</span></div>
+<div id="actionList"></div>
+<p class="notice" id="actionMethod">Method: analyst consensus targets, growth estimates, key statistics and price history come from Yahoo Finance's public endpoints and are refreshed every six hours. Targets beyond one year are projections from that data, not analyst figures. This is not investment advice and not a SEBI-registered research report. Company headlines and order-book or deal-win research are not in this data feed yet, so no target here rests on them.</p>
+</section>
+
+<section class="page" id="pageTarget" hidden><div class="page-head"><div><h1>Target</h1><p class="sub">Average buy price, today's price and the long-term target for every stock.</p></div><div class="head-actions"><button class="button secondary" id="researchRefresh2" type="button">Refresh research</button></div></div>
+<div class="sec-head"><h2>Targets</h2><span class="note" id="targetNote">Waiting for research</span></div>
+<div class="t-wrap" id="targetBody"></div>
+<p class="notice" id="targetMethod">How these are built: the 1-year target is the mean of the analyst consensus on Yahoo Finance, with the number of analysts shown on each row. The 2 to 5 year columns compound that same target at the growth rate shown, so they are projections, not analyst figures. "On track" compares today's price with the line from here to the target. Headlines, order books and deal wins are not in this feed yet, so no target rests on them. Research is cached for six hours; prices refresh every minute while the market is open.</p>
 </section>
 
 <section class="page" id="pagePeople" hidden><div class="page-head"><div><h1>People</h1><p class="sub">Each person keeps their own holdings, buy prices and sell history.</p></div><div class="head-actions"><button class="button" id="addPerson" type="button">Add person</button></div></div>
