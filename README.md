@@ -1,6 +1,10 @@
-# NSE Portfolio
+# Holdings
 
-A simple NSE-only portfolio tracker. Each person registers with an email and password; the portfolio data for every account lives in a private GitHub repository, so nothing depends on a database that can pause.
+A portfolio tracker for NSE and BSE stocks, laid out like the old Google Finance portfolio page: a summary band, today's top gainers and losers, a people list, and dense stock rows. Each person registers with an email and password; the portfolio data for every account lives in a private GitHub repository, so nothing depends on a database that can pause.
+
+Inside one account there are people (self, father, sister and so on). The home page combines everyone's holdings into one value, lists the top 10 gainers and top 10 losers by that day's percentage change, and links each person to their own holdings.
+
+A holding's exchange is carried by its stored symbol suffix (`.NS` for NSE, `.BO` for BSE), and the row shows the exchange under the stock name. Broker imports keep the exchange when the file names one.
 
 ## Accounts
 
@@ -25,7 +29,7 @@ The first account that signs up with one of the owner emails listed in `config.j
 
 ## Quotes
 
-Search suggestions come from Yahoo Finance and show NSE equities only. A selected symbol is stored with its `.NS` suffix, and NSE quotes come from the unofficial Yahoo Finance chart endpoint through `api/quote.js`. Prices refresh on load and every minute while the app is open and the market is open. Delays and rate limits are possible; do not use for trading decisions.
+Search suggestions come from Yahoo Finance and show NSE and BSE equities. A selected symbol is stored with its `.NS` or `.BO` suffix, and quotes come from the unofficial Yahoo Finance chart endpoint through `api/quote.js`. Prices refresh on load and every minute while the app is open and the market is open. Delays and rate limits are possible; do not use for trading decisions.
 
 ## Deployment
 

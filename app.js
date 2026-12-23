@@ -6,6 +6,7 @@ let user=null,authMode='login',authEpoch=0;
 const fmt=new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:2,maximumFractionDigits:2});
 const pct=n=>`${n>=0?'+':''}${n.toFixed(2)}%`;
 const money=n=>`${n>0?'+':''}${fmt.format(n)}`;
+const lakh=n=>{const v=Number(n)||0;return v>=10000000?`₹${(v/10000000).toFixed(2)} Cr`:v>=100000?`₹${(v/100000).toFixed(2)} L`:`₹${Math.round(v).toLocaleString('en-IN')}`};
 let members=[],holdings=[],quotes={},sales=[],sectors={},snapshots=[];
 let salesError='',snapshotError='';let sellIndex=null;let loading=false;let lastUpdate=null;let editing=null;let timer;let selectedStock=null,searchSeq=0,searchTimer;
 let pendingHoldingAfterPerson=false;
@@ -38,7 +39,7 @@ function showPage(name){
  const bottom={overview:'bnavOverview',people:'bnavPeople',person:'bnavPeople',holdings:'bnavHoldings',sectors:'bnavSectors',history:'bnavHistory'};
  for(const key of ['navOverview','navPeople','navHoldings','navSectors','navHistory'])$(key).classList.toggle('active',nav[name]===key);
  for(const key of ['bnavOverview','bnavPeople','bnavHoldings','bnavSectors','bnavHistory']){const el=$(key);if(el)el.classList.toggle('active',bottom[name]===key)}
- document.title=(name==='overview'?'Portfolio':name[0].toUpperCase()+name.slice(1))+' | NSE';
+ document.title=(name==='overview'?'Portfolio':name[0].toUpperCase()+name.slice(1))+' | Holdings';
 }
 document.addEventListener('click',event=>{
  const link=event.target.closest('a[data-route]');
@@ -69,6 +70,7 @@ async function showSession(signedIn,account){
  authEpoch++;user=signedIn?(account||{name:'',email:''}):null;members=[];holdings=[];quotes={};sales=[];sectors={};snapshots=[];lastUpdate=null;
  $('bootStatus').hidden=true;$('authPanel').hidden=!!user;$('dashboard').hidden=!user;$('publicHeader').hidden=!!user;
  $('sidebarName').textContent=user?(user.name||'Your portfolio'):'';$('sidebarEmail').textContent=user?(user.email||''):'';
+ document.body.classList.toggle('signed-out',!user);
  if(user){render();await loadHoldings()}else{$('authPassword').value='';$('authCode').value='';render()}
 }
 function setAuthMode(mode){
@@ -112,120 +114,158 @@ $('signOut').onclick=async()=>{try{await api('/api/app',{method:'POST',body:JSON
 
 // ---------- rendering ----------
 function memberName(id){const m=members.find(x=>x.id===id);return m?m.name:'—'}
+function baseSymbol(symbol){return String(symbol||'').replace(/\.(NS|BO)$/,'')}
+function exchangeOf(h){return /\.BO$/i.test(String(h&&h.symbol||''))?'BSE':'NSE'}
+function quoteOf(h){const q=quotes[h.symbol];return q&&Number.isFinite(q.price)?q:null}
 function setValue(id,value,kind){const el=$(id);if(!el)return;el.textContent=value;el.classList.toggle('positive',kind>0);el.classList.toggle('negative',kind<0)}
-function cell(text,className,label){const c=document.createElement('td');c.textContent=text;if(className)c.className=className;if(label)c.dataset.label=label;return c}
+function cell(text,className,label){const c=document.createElement('span');c.textContent=text;if(className)c.className=className;if(label)c.dataset.label=label;return c}
 function totals(rows){
- let invested=0,current=0,day=0,priced=0,dayCount=0;
- for(const h of rows){invested+=h.quantity*h.buyPrice;const q=quotes[h.symbol];if(q&&Number.isFinite(q.price)){current+=h.quantity*q.price;priced++;if(q.previousClose){day+=h.quantity*(q.price-q.previousClose);dayCount++}}}
- return {invested,current,day,priced,dayCount,complete:priced===rows.length&&priced>0};
+ let invested=0,current=0,day=0,priced=0,dayCount=0,covered=0;
+ for(const h of rows){
+  invested+=h.quantity*h.buyPrice;
+  const q=quoteOf(h);
+  if(!q)continue;
+  current+=h.quantity*q.price;priced++;covered+=h.quantity*h.buyPrice;
+  if(q.previousClose){day+=h.quantity*(q.price-q.previousClose);dayCount++}
+ }
+ return {invested,current,day,priced,covered,dayCount,pnl:current-covered,
+  complete:priced===rows.length&&priced>0,
+  dayPct:dayCount&&(current-day)>0?day/(current-day)*100:null};
 }
 function paintCards(prefix,rows){
  const t=totals(rows),empty=!rows.length;
- const covered=rows.reduce((sum,h)=>sum+(quotes[h.symbol]&&Number.isFinite(quotes[h.symbol].price)?h.quantity*h.buyPrice:0),0);
  setValue(prefix+'invested',fmt.format(t.invested),0);
+ const invNote=$(prefix+'investedNote');
+ if(invNote)invNote.textContent=empty?'At average buy price':`${lakh(t.invested)} at average buy price`;
  setValue(prefix+'current',empty?fmt.format(0):t.priced?fmt.format(t.current):'—',0);
  const note=$(prefix+'currentNote');
- if(note)note.textContent=empty?'Add holdings to begin':t.complete?'All holdings priced':`${t.priced}/${rows.length} holdings priced - partial value`;
- const pnl=t.current-covered;
- setValue(prefix+'profit',empty?fmt.format(0):t.priced?money(pnl):'—',empty?0:t.priced?pnl:0);
+ if(note)note.textContent=empty?'Add holdings to begin':`${lakh(t.current)} · ${t.complete?'all holdings priced':`${t.priced}/${rows.length} priced`}`;
+ setValue(prefix+'profit',empty?fmt.format(0):t.priced?money(t.pnl):'—',empty?0:t.pnl);
  const pctEl=$(prefix+'profitPct');
- if(pctEl)pctEl.textContent=empty||!t.priced?'Since purchase':`${pct(covered?pnl/covered*100:0)}${t.complete?'':' · partial holdings'}`;
+ if(pctEl)pctEl.textContent=empty||!t.priced?'Since purchase':`${pct(t.covered?t.pnl/t.covered*100:0)}${t.complete?'':' · partial'}`;
  setValue(prefix+'dayProfit',empty?fmt.format(0):t.dayCount?money(t.day):'—',t.dayCount?t.day:0);
+ const dayPctEl=$(prefix+'dayProfitPct');
+ if(dayPctEl)dayPctEl.textContent=empty||t.dayPct===null?'Compared with previous close':`${pct(t.dayPct)} today`;
+}
+function stockCell(h,showPerson){
+ const q=quoteOf(h);
+ const wrap=document.createElement('div');wrap.className='c-stock';
+ const name=document.createElement('span');name.className='stock-name';
+ name.textContent=(q&&q.name)||h.name||baseSymbol(h.symbol);
+ const sub=document.createElement('span');sub.className='stock-sub';
+ const badge=document.createElement('span');badge.className='exch';badge.textContent=exchangeOf(h);
+ sub.append(badge,document.createTextNode(baseSymbol(h.symbol)));
+ if(showPerson)sub.append(document.createTextNode(' · '+memberName(h.memberId)));
+ wrap.append(name,sub);return wrap;
+}
+function holdingsHeader(){
+ const head=document.createElement('div');head.className='hhead';
+ for(const [text,cls] of [['Stock',''],['Qty','num'],['Avg buy','num'],['Price','num'],['Today ₹','num'],['Today %','num'],['Invested','num'],['Value','num'],['P&L','num'],['P&L %','num'],['','c-actions']]){
+  const s=document.createElement('span');s.textContent=text;if(cls)s.className=cls;head.append(s);
+ }
+ return head;
+}
+function holdingRow(h,i,showPerson){
+ const q=quoteOf(h),prev=q&&q.previousClose;
+ const change=prev?(q.price-prev)/prev*100:null;
+ const dayAmt=q&&prev?h.quantity*(q.price-prev):null;
+ const invested=h.quantity*h.buyPrice;
+ const value=q?h.quantity*q.price:null;
+ const pnl=q?(q.price-h.buyPrice)*h.quantity:null;
+ const pnlPct=q?((q.price-h.buyPrice)/h.buyPrice*100):null;
+ const row=document.createElement('div');row.className='hrow';
+ row.append(stockCell(h,showPerson));
+ row.append(cell(String(h.quantity),'num','Qty'));
+ row.append(cell(fmt.format(h.buyPrice),'num','Avg buy'));
+ row.append(cell(q?fmt.format(q.price):'—','num','Price'));
+ row.append(cell(dayAmt===null?'—':money(dayAmt),'num '+(dayAmt>0?'positive':dayAmt<0?'negative':''),'Today ₹'));
+ row.append(cell(change===null?'—':pct(change),'num '+(change>0?'positive':change<0?'negative':''),'Today %'));
+ row.append(cell(fmt.format(invested),'num','Invested'));
+ row.append(cell(value===null?'—':fmt.format(value),'num','Value'));
+ row.append(cell(pnl===null?'—':money(pnl),'num '+(pnl>0?'positive':pnl<0?'negative':''),'P&L'));
+ row.append(cell(pnlPct===null?'—':pct(pnlPct),'num '+(pnlPct>0?'positive':pnlPct<0?'negative':''),'P&L %'));
+ const mob=document.createElement('div');mob.className='c-mob';
+ const line=(left,right,tone)=>{
+  const l=document.createElement('div');l.className='mob-line';
+  const a=document.createElement('span');a.className='muted';a.textContent=left;
+  const b=document.createElement('span');b.textContent=right;if(tone)b.className=tone;
+  l.append(a,b);return l;
+ };
+ mob.append(
+  line(`Price ${q?fmt.format(q.price):'—'} · Qty ${h.quantity} · Avg ${fmt.format(h.buyPrice)}`, value===null?'Value —':`Value ${fmt.format(value)}`),
+  line(`Invested ${fmt.format(invested)}`, change===null?'Today —':`Today ${money(dayAmt)} (${pct(change)})`, dayAmt>0?'positive':dayAmt<0?'negative':''),
+  line('Total P&L', pnl===null?'—':`${money(pnl)} (${pct(pnlPct)})`, pnl>0?'positive':pnl<0?'negative':''));
+ row.append(mob);
+ const actions=document.createElement('div');actions.className='c-actions';
+ const edit=document.createElement('button');edit.className='icon-btn';edit.type='button';edit.textContent='Edit';edit.setAttribute('aria-label',`Edit ${h.symbol}`);edit.onclick=()=>open(i);
+ const sell=document.createElement('button');sell.className='icon-btn';sell.type='button';sell.textContent='Sell';sell.setAttribute('aria-label',`Sell ${h.symbol}`);sell.onclick=()=>openSell(i);
+ const del=document.createElement('button');del.className='icon-btn';del.type='button';del.textContent='Delete';del.setAttribute('aria-label',`Delete ${h.symbol}`);
+ del.onclick=async()=>{if(confirm(`Delete ${h.symbol} from ${memberName(h.memberId)}'s holdings?`)){try{await api('/api/app',{method:'POST',body:JSON.stringify({action:'delete',id:h.id})})}catch(error){alert(explain(error));return}await loadHoldings()}};
+ actions.append(edit,sell,del);row.append(actions);
+ return row;
 }
 function buildHoldingsTable(entries,showPerson){
  if(!entries.length){
   const box=document.createElement('div');box.className='empty';
-  box.innerHTML='<div class="empty-mark">↗</div><h3>No holdings yet</h3><p>Add your first NSE stock to see it here.</p>';
-  const button=document.createElement('button');button.className='button';button.textContent='+ Add holding';
+  box.textContent='No holdings yet. ';
+  const button=document.createElement('button');button.className='button';button.type='button';button.textContent='Add holding';
   button.onclick=()=>open();box.append(button);return box;
  }
  const wrap=document.createElement('div');wrap.className='table-wrap';
- const table=document.createElement('table'),head=document.createElement('thead'),hr=document.createElement('tr');
- const columns=showPerson?['Stock','Person','Qty','Buy price','Current price','Day change','Overall change','Invested','Current value','P&L','']:['Stock','Qty','Buy price','Current price','Day change','Overall change','Invested','Current value','P&L',''];
- columns.forEach(text=>{const th=document.createElement('th');th.textContent=text;hr.append(th)});
- head.append(hr);table.append(head);
- const body=document.createElement('tbody');
- for(const {h,i} of entries){
-  const q=quotes[h.symbol],valid=q&&Number.isFinite(q.price),prev=valid&&q.previousClose;
-  const change=prev?(q.price-prev)/prev*100:null,pnl=valid?(q.price-h.buyPrice)*h.quantity:null;
-  const tr=document.createElement('tr');
-  const name=cell(q?.name||h.symbol,'ticker');
-  const ticker=document.createElement('small');ticker.textContent=h.symbol;name.append(ticker);
-  const sub=document.createElement('small');
-  sub.textContent='NSE · '+(q?.stale?'Stale price':q?.asOf?new Date(q.asOf).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+' IST':q?.error||'Awaiting quote');
-  name.append(sub);tr.append(name);
-  if(showPerson)tr.append(cell(memberName(h.memberId),'','Person'));
-  tr.append(cell(String(h.quantity),'','Qty'));
-  tr.append(cell(fmt.format(h.buyPrice),'','Buy price'));
-  tr.append(cell(valid?fmt.format(q.price):'—',valid?'strong error':'error','Current price'));
-  tr.append(cell(change===null?'—':pct(change),change>0?'positive':change<0?'negative':'','Day change'));
-  const overall=valid?((q.price-h.buyPrice)/h.buyPrice*100):null;
-  tr.append(cell(overall===null?'—':pct(overall),overall>0?'positive':overall<0?'negative':'','Overall change'));
-  tr.append(cell(fmt.format(h.quantity*h.buyPrice),'','Invested'));
-  tr.append(cell(valid?fmt.format(h.quantity*q.price):'—','strong','Current value'));
-  tr.append(cell(pnl===null?'—':money(pnl),pnl>0?'positive':pnl<0?'negative':'','P&L'));
-  const ac=document.createElement('td'),actions=document.createElement('div');actions.className='actions';
-  const edit=document.createElement('button');edit.className='icon-btn';edit.textContent='Edit';edit.setAttribute('aria-label',`Edit ${h.symbol}`);edit.onclick=()=>open(i);
-  const sell=document.createElement('button');sell.className='icon-btn';sell.textContent='Sell';sell.setAttribute('aria-label',`Sell ${h.symbol}`);sell.onclick=()=>openSell(i);
-  const del=document.createElement('button');del.className='icon-btn';del.textContent='Delete';del.setAttribute('aria-label',`Delete ${h.symbol}`);
-  del.onclick=async()=>{if(confirm(`Delete ${h.symbol} from your portfolio?`)){try{await api('/api/app',{method:'POST',body:JSON.stringify({action:'delete',id:h.id})})}catch(error){alert(explain(error));return}await loadHoldings()}};
-  actions.append(edit,sell,del);ac.append(actions);tr.append(ac);body.append(tr);
- }
- table.append(body);wrap.append(table);return wrap;
+ wrap.append(holdingsHeader());
+ for(const {h,i} of entries)wrap.append(holdingRow(h,i,showPerson));
+ return wrap;
 }
 function personStats(id){
  const rows=holdings.filter(h=>h.memberId===id),sold=sales.filter(x=>x.memberId===id);
  const t=totals(rows),realized=sold.reduce((sum,x)=>sum+(Number(x.sell_price)-Number(x.buy_price))*Number(x.quantity),0);
- return {rows,sold,realized,pnl:t.current-rows.reduce((sum,h)=>sum+h.quantity*h.buyPrice,0),...t};
+ return {rows,sold,realized,...t};
 }
-function personRow(m,compact){
+function personRow(m){
  const stats=personStats(m.id);
- const row=document.createElement('div');row.className='simple-row';
- const who=document.createElement('div');
- const link=document.createElement('a');link.href='/people/'+m.id;link.setAttribute('data-route','');link.textContent=m.name;link.style.color='inherit';
- who.append(link);
- const detail=document.createElement('small');
- detail.textContent=`${stats.rows.length} ${stats.rows.length===1?'holding':'holdings'}${stats.sold.length?` · ${stats.sold.length} sold · realized ${money(stats.realized)}`:''}`;
- who.append(detail);
- const amounts=document.createElement('span');amounts.className='amount';
- amounts.textContent=`Invested ${fmt.format(stats.invested)} · Current ${stats.priced?fmt.format(stats.current):'—'}${stats.priced&&stats.invested?` · P&L ${pct((stats.current-stats.invested)/stats.invested*100)}`:''}`;
- const today=document.createElement('strong');today.className='pct '+(stats.day>0?'positive':stats.day<0?'negative':'');
- today.textContent=stats.dayCount?money(stats.day):fmt.format(0);
- row.append(who,amounts,today);
- if(!compact){
-  const actions=document.createElement('div');actions.className='actions';
-  const edit=document.createElement('button');edit.className='icon-btn';edit.type='button';edit.textContent='Rename';edit.onclick=()=>openPerson(m);
-  const del=document.createElement('button');del.className='icon-btn';del.type='button';del.textContent='Delete';
-  del.onclick=async()=>{
-   if(members.length<2){alert('Keep at least one person in the portfolio.');return}
-   if(!confirm(`Delete ${m.name} with ${stats.rows.length} holding(s) and ${stats.sold.length} sale(s)? This cannot be undone.`))return;
-   try{await api('/api/app',{method:'POST',body:JSON.stringify({action:'deleteMember',memberId:m.id})})}catch(error){alert(explain(error));return}
-   if(currentRoute().name==='person')navigate('/people');else await loadHoldings();
-  };
-  actions.append(edit,del);row.append(actions);
- }
+ const row=document.createElement('div');row.className='prow';
+ const who=document.createElement('div');who.className='c-person';
+ const link=document.createElement('a');link.href='/people/'+m.id;link.setAttribute('data-route','');link.textContent=m.name;
+ const sub=document.createElement('span');sub.className='stock-sub';
+ sub.textContent=`${stats.rows.length} ${stats.rows.length===1?'stock':'stocks'}${stats.sold.length?` · ${stats.sold.length} sold`:''}`;
+ who.append(link,sub);
+ row.append(who,
+  cell(String(stats.rows.length),'num','Holdings'),
+  cell(fmt.format(stats.invested),'num','Invested'),
+  cell(stats.priced?fmt.format(stats.current):'—','num','Current value'),
+  cell(stats.dayCount?money(stats.day):'—','num '+(stats.day>0?'positive':stats.day<0?'negative':''),'Today'),
+  cell(stats.priced?money(stats.pnl):'—','num '+(stats.pnl>0?'positive':stats.pnl<0?'negative':''),'Total P&L'));
+ const mob=document.createElement('div');mob.className='c-mob';
+ const line=(left,right,tone)=>{
+  const l=document.createElement('div');l.className='mob-line';
+  const a=document.createElement('span');a.className='muted';a.textContent=left;
+  const b=document.createElement('span');b.textContent=right;if(tone)b.className=tone;
+  l.append(a,b);return l;
+ };
+ mob.append(
+  line(`Invested ${fmt.format(stats.invested)}`, stats.priced?`Value ${fmt.format(stats.current)}`:'Value —'),
+  line(stats.dayCount?`Today ${money(stats.day)}`:'Today —', stats.priced?`P&L ${money(stats.pnl)} (${pct(stats.covered?stats.pnl/stats.covered*100:0)})`:'P&L —', stats.pnl>0?'positive':stats.pnl<0?'negative':''));
+ row.append(mob);
  return row;
 }
 function renderPeople(){
- for(const [id,compact] of [['personRows',false],['overviewPeople',true]]){
+ for(const id of ['personRows','overviewPeople']){
   const root=$(id);if(!root)continue;root.replaceChildren();
-  if(!members.length){root.textContent='No people yet. Add a person, then add their holdings.';continue}
-  for(const m of members)root.append(personRow(m,compact));
+  if(!members.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='No people yet. Add a person, then add their holdings.';root.append(empty);continue}
+  for(const m of members)root.append(personRow(m));
  }
 }
 function renderPerson(route){
  const member=members.find(m=>m.id===route.id);
  const title=$('personTitle'),note=$('personNote');
  if(!member){
-  title.textContent='Person not found';
-  note.textContent='That person is not in this account.';
+  title.textContent='Person not found';note.textContent='That person is not in this account.';
   $('personBody').replaceChildren();$('personSaleRows').replaceChildren();
-  paintCards('person',[]);$('personCount').textContent='';
-  return;
+  paintCards('person',[]);$('personCount').textContent='';return;
  }
- title.textContent=member.name;
- note.textContent='Holdings, value and sell history for this person.';
  const stats=personStats(member.id);
+ title.textContent=member.name;
+ note.textContent=`${stats.rows.length} ${stats.rows.length===1?'stock':'stocks'} · average buy price and today's movement`;
  paintCards('person',stats.rows);
  $('personCount').textContent=`(${stats.rows.length})`;
  const entries=holdings.map((h,i)=>({h,i})).filter(x=>x.h.memberId===member.id);
@@ -233,14 +273,21 @@ function renderPerson(route){
  renderSalesInto('personSaleRows','personRealized',stats.sold);
 }
 function renderHoldings(){
+ const t=totals(holdings);
  $('count').textContent=`(${holdings.length})`;
  $('refresh').hidden=!holdings.length;
  $('body').replaceChildren(buildHoldingsTable(holdings.map((h,i)=>({h,i})),true));
- const t=totals(holdings);
- $('dot').className='dot '+(loading?'':t.complete?'ok':'bad');
- $('status').textContent=loading?'Updating prices…':!holdings.length?'No holdings yet':lastUpdate?`${t.complete?'Updated':'Some prices unavailable'} · ${lastUpdate.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})}`:'Waiting for prices';
+ const text=loading?'Updating prices…':!holdings.length?'No holdings yet':lastUpdate?`${t.complete?'Prices updated':'Some prices unavailable'} · ${lastUpdate.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})} IST`:'Waiting for prices';
+ for(const [dotId,statusId] of [['dot','status'],['dot2','status2']]){
+  const dot=$(dotId),status=$(statusId);
+  if(dot)dot.className='dot '+(loading?'':t.complete?'ok':'bad');
+  if(status)status.textContent=text;
+ }
+ const sub=$('overviewSub');
+ if(sub)sub.textContent=holdings.length
+  ?`${members.length} ${members.length===1?'person':'people'} · ${new Set(holdings.map(h=>h.symbol)).size} stocks · ${marketOpen()?'market open':'market closed'}`
+  :'Add your first holding to begin';
 }
-
 function renderSalesInto(rootId,totalId,list){
  const root=$(rootId),total=$(totalId);if(!root)return;
  root.replaceChildren();
@@ -261,30 +308,31 @@ function renderSalesInto(rootId,totalId,list){
   const date=document.createElement('small');
   date.textContent=new Date(sale.sold_at).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',year:'numeric'});
   stock.append(date);
-  const amount=document.createElement('span');amount.className='amount';
+  const amount=document.createElement('span');amount.className='muted';
   amount.textContent=`${sale.quantity} × ${fmt.format(Number(sale.sell_price))} (bought ${fmt.format(Number(sale.buy_price))})`;
-  const profit=document.createElement('strong');profit.className='pct '+(pnl>0?'positive':pnl<0?'negative':'');
+  const profit=document.createElement('strong');profit.className=(pnl>0?'positive':pnl<0?'negative':'');
   profit.textContent=money(pnl);
   row.append(stock,amount,profit);root.append(row);
  }
 }
+const share_=n=>`${Number(n||0).toFixed(1)}%`;
 function renderSectors(){
  const root=$('sectorRows');if(!root)return;root.replaceChildren();
  if(!holdings.length){root.textContent='Add a holding to see sector allocation.';return}
  const groups=new Map();let total=0;
  for(const h of holdings){
-  const label=sectors[h.symbol]||'Unclassified',q=quotes[h.symbol];
+  const label=sectors[h.symbol]||'Unclassified',q=quoteOf(h);
   const g=groups.get(label)||{invested:0,current:0,priced:0};
   g.invested+=h.quantity*h.buyPrice;
-  if(q&&Number.isFinite(q.price)){g.current+=h.quantity*q.price;g.priced+=h.quantity}
+  if(q){g.current+=h.quantity*q.price;g.priced+=h.quantity}
   groups.set(label,g);total+=h.quantity*h.buyPrice;
  }
  for(const [name,g] of [...groups].sort((a,b)=>b[1].invested-a[1].invested)){
   const row=document.createElement('div');row.className='simple-row';
   const label=document.createElement('div');label.textContent=name;
-  const amounts=document.createElement('span');amounts.className='amount';
+  const amounts=document.createElement('span');amounts.className='muted';
   amounts.textContent=`Invested ${fmt.format(g.invested)} · Current ${g.priced?fmt.format(g.current):'—'}`;
-  const share=document.createElement('strong');share.className='pct';share.textContent=total?pct(g.invested/total*100):'—';
+  const share=document.createElement('strong');share.textContent=total?share_(g.invested/total*100):'—';
   row.append(label,amounts,share);root.append(row);
  }
 }
@@ -295,19 +343,58 @@ function drawChart(){
  const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height)return;
  const scale=devicePixelRatio||1;canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale);
  const ctx=canvas.getContext('2d');ctx.scale(scale,scale);ctx.clearRect(0,0,width,height);
- if(!points.length){ctx.fillStyle='#888';ctx.font='12px Inter, sans-serif';ctx.fillText('No recorded closes yet',12,height/2);return}
- const values=points.map(x=>x.value),min=Math.min(...values),max=Math.max(...values),range=max-min||Math.max(max*.02,1),pad=20;
- ctx.strokeStyle='#e6e3df';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(pad,height-pad);ctx.lineTo(width-pad,height-pad);ctx.stroke();
- ctx.strokeStyle='#242424';ctx.lineWidth=2;ctx.lineJoin='round';ctx.beginPath();
- points.forEach((x,i)=>{const px=pad+(width-2*pad)*(points.length===1?.5:i/(points.length-1)),py=pad+(height-2*pad)*(1-(x.value-min)/range);if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py)});
- ctx.stroke();ctx.fillStyle='#777';ctx.font='10px Inter, sans-serif';ctx.fillText(points[0].date,pad,height-3);
- if(points.length>1){const label=points.at(-1).date;ctx.fillText(label,width-pad-ctx.measureText(label).width,height-3)}
+ if(!points.length){ctx.fillStyle='#80868b';ctx.font='12px Inter, sans-serif';ctx.fillText('No recorded values yet',2,height/2);return}
+ const values=points.map(x=>x.value),min=Math.min(...values),max=Math.max(...values),range=max-min||Math.max(max*.02,1),pad=6;
+ ctx.strokeStyle='#dadce0';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(0,height-pad);ctx.lineTo(width,height-pad);ctx.stroke();
+ ctx.strokeStyle='#1a73e8';ctx.lineWidth=1.6;ctx.lineJoin='round';ctx.beginPath();
+ points.forEach((x,i)=>{const px=points.length===1?width/2:i/(points.length-1)*(width-4)+2,py=pad+(height-2*pad)*(1-(x.value-min)/range);if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py)});
+ ctx.stroke();
+ ctx.fillStyle='#80868b';ctx.font='10px Inter, sans-serif';ctx.fillText(points[0].date,2,height-1);
+ if(points.length>1){const label=points.at(-1).date;ctx.fillText(label,width-ctx.measureText(label).width-2,height-1)}
+}
+function moverRows(){
+ const map=new Map();
+ for(const h of holdings){
+  const q=quoteOf(h);if(!q||!q.previousClose)continue;
+  const entry=map.get(h.symbol)||{symbol:h.symbol,name:q.name||h.name||baseSymbol(h.symbol),people:new Set()};
+  entry.people.add(memberName(h.memberId));map.set(h.symbol,entry);
+ }
+ const rows=[];
+ for(const entry of map.values()){
+  const q=quoteOf(entry);
+  if(!q||!q.previousClose)continue;
+  rows.push({...entry,price:q.price,change:(q.price-q.previousClose)/q.previousClose*100,amount:q.price-q.previousClose});
+ }
+ return rows;
+}
+function paintMovers(root,list,emptyText){
+ if(!root)return;root.replaceChildren();
+ if(!holdings.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='Add a holding to see today\'s movers.';root.append(empty);return}
+ if(!list.length){const empty=document.createElement('div');empty.className='empty';empty.textContent=emptyText;root.append(empty);return}
+ for(const entry of list){
+  const row=document.createElement('div');row.className='mrow';
+  const stock=document.createElement('div');stock.className='c-stock';
+  const name=document.createElement('span');name.className='stock-name';name.textContent=entry.name;
+  const sub=document.createElement('span');sub.className='stock-sub';
+  const badge=document.createElement('span');badge.className='exch';badge.textContent=exchangeOf(entry);
+  sub.append(badge,document.createTextNode(baseSymbol(entry.symbol)+' · '+[...entry.people].join(', ')));
+  stock.append(name,sub);
+  const tone=entry.change>0?'positive':'negative';
+  row.append(stock,cell(fmt.format(entry.price),'num'),cell(money(entry.amount),'num '+tone),cell(pct(entry.change),'num '+tone));
+  root.append(row);
+ }
+}
+function renderMovers(){
+ const rows=moverRows();
+ paintMovers($('gainersBody'),rows.filter(r=>r.change>0).sort((a,b)=>b.change-a.change).slice(0,10),'No gainers today yet.');
+ paintMovers($('losersBody'),rows.filter(r=>r.change<0).sort((a,b)=>a.change-b.change).slice(0,10),'No losers today yet.');
 }
 function render(){
  if(!user){showPage('overview');return}
  const route=currentRoute();
  showPage(route.name);
  paintCards('',holdings);
+ renderMovers();
  renderPeople();
  renderHoldings();
  renderSectors();
@@ -323,12 +410,12 @@ function fillPersonSelect(selected){
  for(const m of members){const option=document.createElement('option');option.value=m.id;option.textContent=m.name;select.append(option)}
  if(selected&&members.some(m=>m.id===selected))select.value=selected;
 }
-function chooseStock(stock){selectedStock=stock;$('stockSearch').value=stock.name;$('selectedStock').hidden=false;$('selectedStock').textContent=`Selected: ${stock.name} (${stock.symbol})`;$('stockResults').replaceChildren();$('formError').textContent=''}
+function chooseStock(stock){selectedStock=stock;$('stockSearch').value=stock.name;$('selectedStock').hidden=false;$('selectedStock').textContent=`Selected: ${stock.name} · ${stock.exchange||(/\\.BO$/i.test(stock.symbol)?'BSE':'NSE')} · ${stock.symbol}`;$('stockResults').replaceChildren();$('formError').textContent=''}
 async function searchStock(query,seq){
  const results=$('stockResults');results.replaceChildren();if(query.trim().length<2)return;
  results.textContent='Searching NSE stocks…';
  try{const response=await fetch('/api/search?q='+encodeURIComponent(query.trim()));const data=await response.json();if(seq!==searchSeq)return;if(!response.ok)throw Error(data.error||'Search unavailable');results.replaceChildren();if(!data.results?.length){results.textContent='No matching NSE stocks. Try a company name or ticker.';return}
-  for(const stock of data.results){const option=document.createElement('button');option.type='button';option.className='stock-option';option.setAttribute('role','option');const title=document.createElement('strong');title.textContent=stock.name;const ticker=document.createElement('span');ticker.textContent=stock.symbol;option.append(title,ticker);option.onclick=()=>chooseStock(stock);results.append(option)}
+  for(const stock of data.results){const option=document.createElement('button');option.type='button';option.className='stock-option';option.setAttribute('role','option');const title=document.createElement('strong');title.textContent=stock.name;const ticker=document.createElement('span');ticker.textContent=(stock.exchange||(/\\.BO$/i.test(stock.symbol)?'BSE':'NSE'))+' · '+stock.symbol;option.append(title,ticker);option.onclick=()=>chooseStock(stock);results.append(option)}
  }catch(e){if(seq===searchSeq)results.textContent=explain(e)}
 }
 $('stockSearch').oninput=()=>{selectedStock=null;$('selectedStock').hidden=true;const seq=++searchSeq;clearTimeout(searchTimer);searchTimer=setTimeout(()=>searchStock($('stockSearch').value,seq),300)};
@@ -342,7 +429,7 @@ function open(i=null,memberId=null){
  $('formTitle').textContent=i===null?'Add holding':'Edit holding';
  $('save').textContent=i===null?'Save holding':'Save changes';
  if(i!==null){const h=holdings[i];$('stockSearch').value=h.symbol;$('quantity').value=h.quantity;$('buyPrice').value=h.buyPrice;
-  if(h.symbol.endsWith('.NS'))chooseStock({symbol:h.symbol,name:quotes[h.symbol]?.name||h.symbol});
+  if(/\.(NS|BO)$/.test(h.symbol))chooseStock({symbol:h.symbol,name:quotes[h.symbol]?.name||h.name||h.symbol,exchange:exchangeOf(h)});
   else $('stockResults').textContent='This saved ticker has no valid quote. Search and select the correct stock.'}
  $('editor').showModal();$('stockSearch').focus();
 }
@@ -394,6 +481,16 @@ function openPerson(member){
  $('personName').focus();
 }
 $('addPerson').onclick=()=>openPerson(null);
+$('personRename').onclick=()=>{const route=currentRoute();if(route.name!=='person')return;const member=members.find(m=>m.id===route.id);if(member)openPerson(member)};
+$('personDelete').onclick=async()=>{
+ const route=currentRoute();if(route.name!=='person')return;
+ const member=members.find(m=>m.id===route.id);if(!member)return;
+ if(members.length<2){alert('Keep at least one person in the portfolio.');return}
+ const rows=holdings.filter(h=>h.memberId===member.id).length,sold=sales.filter(x=>x.memberId===member.id).length;
+ if(!confirm(`Delete ${member.name} with ${rows} holding(s) and ${sold} sale(s)? This cannot be undone.`))return;
+ try{await api('/api/app',{method:'POST',body:JSON.stringify({action:'deleteMember',memberId:member.id})})}catch(error){alert(explain(error));return}
+ navigate('/people',true);await loadHoldings();
+};
 $('personClose').onclick=$('personCancel').onclick=()=>$('personDialog').close();
 $('personForm').onsubmit=async event=>{
  event.preventDefault();
@@ -415,15 +512,15 @@ function exportPortfolio(){
  const r2=n=>Math.round(n*100)/100;
  if(typeof XLSX==='undefined'){alert('Export library could not be loaded.');return}
  const wb=XLSX.utils.book_new();
- const hrows=[['Stock','Person','Symbol','Qty','Buy price','Current price','Invested','Current value','P&L','P&L %']];
+ const hrows=[['Stock','Person','Exchange','Symbol','Qty','Buy price','Current price','Invested','Current value','P&L','P&L %']];
  for(const h of holdings){
   const q=quotes[h.symbol],valid=q&&Number.isFinite(q.price);
-  hrows.push([q&&q.name?q.name:h.symbol,memberName(h.memberId),h.symbol,h.quantity,h.buyPrice,
+  hrows.push([q&&q.name?q.name:(h.name||h.symbol),memberName(h.memberId),exchangeOf(h),h.symbol,h.quantity,h.buyPrice,
    valid?q.price:null,r2(h.quantity*h.buyPrice),valid?r2(h.quantity*q.price):null,
    valid?r2((q.price-h.buyPrice)*h.quantity):null,valid?pct((q.price-h.buyPrice)/h.buyPrice*100):null]);
  }
  const hws=XLSX.utils.aoa_to_sheet(hrows);
- hws['!cols']=[{wch:28},{wch:16},{wch:16},{wch:10},{wch:12},{wch:12},{wch:14},{wch:14},{wch:12},{wch:10}];
+ hws['!cols']=[{wch:28},{wch:16},{wch:10},{wch:16},{wch:10},{wch:12},{wch:12},{wch:14},{wch:14},{wch:12},{wch:10}];
  XLSX.utils.book_append_sheet(wb,hws,'Holdings');
  const srows=[['Person','Symbol','Qty','Buy price','Sell price','Sold on','Realized P&L']];
  let realized=0;
@@ -460,7 +557,7 @@ async function refresh(){
  if(errors.length){$('status').textContent=`Prices unavailable: ${errors[0]}`;$('dot').className='dot bad'}
 }
 async function loadSectors(){
- const symbols=[...new Set(holdings.map(h=>h.symbol).filter(s=>s.endsWith('.NS')))];
+ const symbols=[...new Set(holdings.map(h=>h.symbol).filter(s=>/\.(NS|BO)$/.test(s)))];
  const epoch=authEpoch;const next={};
  if(!symbols.length){sectors={};renderSectors();return}
  for(let i=0;i<symbols.length;i+=25){
@@ -602,13 +699,15 @@ function buildRows(rows,headerIndex,columns){
   const quantity=parseNumber(row[columns.quantity]);
   const price=parseNumber(row[columns.price]);
   if(!Number.isFinite(quantity)||!Number.isFinite(price)||quantity<=0||price<=0)continue;
-  const symbol=cleanSymbol(raw);
+  let symbol=cleanSymbol(raw);
   if(!symbol)continue;
   let exchange='';
   if(exchangeColumn>=0){
    exchange=String(row[exchangeColumn]==null?'':row[exchangeColumn]).trim().toUpperCase();
    if(exchange&&!/NSE|BSE|NATIONAL|BOMBAY|BOTH/.test(exchange))continue;
   }
+  const onBse=/BSE|BOMBAY/.test(exchange)&&!/NSE|NATIONAL|BOTH/.test(exchange);
+  if(onBse)symbol=symbol.replace(/\.NS$/,'.BO');
   let isin='';
   if(columns.isin>=0)isin=String(row[columns.isin]==null?'':row[columns.isin]).trim().toUpperCase();
   mapped.push({symbol,rawSymbol:raw,quantity,buyPrice:price,exchange:exchange||'NSE',isin});
@@ -890,7 +989,7 @@ $('importForm').onsubmit=async event=>{
  event.preventDefault();
  if(!importState)return;
  const memberId=$('importPerson').value;
- const rows=importState.rows.filter(r=>importState.ok.has(r.symbol)).map(r=>({symbol:r.symbol,quantity:r.quantity,buyPrice:r.buyPrice}));
+ const rows=importState.rows.filter(r=>importState.ok.has(r.symbol)).map(r=>({symbol:r.symbol,exchange:r.exchange,quantity:r.quantity,buyPrice:r.buyPrice}));
  if(!rows.length){$('importError').textContent='Nothing in this file could be matched to an NSE symbol.';return}
  $('importSave').disabled=true;
  try{

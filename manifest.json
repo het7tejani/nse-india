@@ -1,12 +1,12 @@
 {
-  "name": "Portfolio",
-  "short_name": "Portfolio",
-  "description": "Your NSE portfolio at a glance",
+  "name": "Holdings",
+  "short_name": "Holdings",
+  "description": "Your stock portfolio at a glance",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#faf9f7",
-  "theme_color": "#faf9f7",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
   "icons": [
     {
       "src": "/icon.svg",
