@@ -105,6 +105,15 @@ a:hover{text-decoration:underline}
 #valueChart{width:100%;height:100%;display:block}
 
 
+/* ---------- groups ---------- */
+.group-switch{border:1px solid var(--line);border-radius:3px;background:#fff;font-size:12px;color:#202124;padding:6px 8px;max-width:190px}
+.group-choices{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+.group-choice{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;text-align:left;border:1px solid var(--line);border-radius:4px;background:#fff;padding:11px 13px;font-size:13px}
+.group-choice:hover{background:var(--soft)}
+.group-choice small{color:var(--muted);font-size:11px}
+.group-foot{margin-top:14px;display:flex;justify-content:flex-end}
+@media(max-width:860px){.group-switch{order:2;font-size:11px;padding:5px 6px;max-width:150px}}
+
 /* ---------- action and target ---------- */
 .market-strip{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0 4px}
 .market-chip{border:1px solid var(--line);border-radius:3px;padding:7px 10px;font-size:12px;display:flex;gap:8px;align-items:baseline}
@@ -235,6 +244,50 @@ body.signed-out .bottom-nav{display:none!important}
   .mrow,.mhead{grid-template-columns:minmax(0,1fr) 70px 66px 56px;gap:6px;font-size:11px}
   .sum .value{font-size:16px}
 }
+
+/* ---------- value chart, market movers, daily screen ---------- */
+.chart-scope{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.scope-label{font-size:11px;color:var(--muted)}
+
+.chart-head{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;padding:2px 0 4px}
+.chart-now{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.chart-big{font-size:24px;font-weight:600;letter-spacing:-.02em}
+.chart-delta{font-size:12px}
+.chart-meta{font-size:11px;color:var(--muted)}
+.chart-wrap{height:auto!important;position:relative;padding:6px 0 0}
+#valueChart{width:100%;height:auto;display:block;touch-action:pan-y;cursor:crosshair}
+.chart-tip{position:absolute;pointer-events:none;background:#fff;border:1px solid var(--line);border-radius:4px;box-shadow:0 2px 8px rgba(60,64,67,.18);padding:8px 10px;font-size:11px;min-width:158px;z-index:5}
+.chart-tip .tip-date{font-weight:500;margin-bottom:4px;color:var(--ink)}
+.chart-tip div{display:flex;justify-content:space-between;gap:10px;line-height:1.65}
+.chart-tip span{color:var(--muted)}
+.chart-filters{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid var(--soft)}
+.chip-row{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:#fff;border-radius:3px;padding:4px 9px;font-size:11px;color:var(--muted);cursor:pointer;font-family:inherit}
+.chip:hover{background:var(--soft);color:var(--ink)}
+.chip.on{background:#e8f0fe;border-color:#c6dafc;color:#174ea6;font-weight:500}
+.pick{display:grid;grid-template-columns:26px minmax(0,1fr) 132px;gap:14px;padding:14px 0;border-bottom:1px solid var(--soft)}
+.pick:hover{background:#fafafa}
+.pick-rank{font-size:15px;font-weight:600;color:#9aa0a6;padding-top:1px}
+.pick-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.pick-head .stock-name{font-size:14px;font-weight:500}
+.pick-sector{font-size:11px;color:var(--muted)}
+.pick-why{margin:6px 0 0;padding-left:16px;font-size:12px;line-height:1.65;color:#3c4043}
+.pick-why li{margin-bottom:2px}
+.pick-side{text-align:right;font-size:12px;min-width:0}
+.pick-side .pick-price{white-space:nowrap}
+.pick-price{font-size:15px;font-weight:600}
+.pick-chg{font-size:11px}
+.pick-target{font-size:11px;color:var(--muted);margin-top:3px}
+.pick-figs{font-size:10px;color:var(--faint);margin-top:6px;line-height:1.5}
+.picks-method{margin-top:12px;font-size:11px;color:var(--muted)}
+.picks-method summary{cursor:pointer;color:var(--blue);outline-offset:2px}
+.picks-method p{margin:6px 0 0;line-height:1.65}
+@media(max-width:700px){
+ .pick{grid-template-columns:20px minmax(0,1fr);gap:10px}
+ .pick-side{grid-column:2;text-align:left;display:flex;gap:12px;flex-wrap:wrap;align-items:baseline}
+ .chart-filters{flex-direction:column}
+ .chart-big{font-size:20px}
+}
 </style></head><body>
 <header class="topbar" id="publicHeader"><a class="brand" href="/overview" data-route>Holdings</a></header>
 <main>
@@ -242,18 +295,32 @@ body.signed-out .bottom-nav{display:none!important}
 <section id="authPanel" class="auth-panel" hidden><div class="auth-card"><div class="modal-head"><h2 id="authTitle">Sign in</h2></div><form id="authForm" class="modal-body"><div class="field" id="nameField" hidden><label for="authName">Name</label><input id="authName" type="text" autocomplete="name" maxlength="60"></div><div class="field"><label for="authEmail">Email</label><input id="authEmail" type="email" autocomplete="email" required></div><div class="field"><label for="authPassword">Password</label><input id="authPassword" type="password" autocomplete="current-password" minlength="8" required></div><div class="field" id="codeField" hidden><label for="authCode">Developer code</label><input id="authCode" type="password" autocomplete="off" inputmode="numeric"><div class="hint">Only needed when creating an account.</div></div><p class="section-note" id="authHint">Sign in with the email and password you registered.</p><p id="authError" class="form-error" role="alert"></p><button class="button" id="authSubmit" type="submit">Sign in</button><p class="section-note" style="margin-top:14px"><button class="linkbtn" type="button" id="authSwitch">New here? Create an account</button></p></form></div></section>
 
 <div id="dashboard" hidden>
-<div class="topbar"><a class="brand" href="/overview" data-route>Holdings</a><nav class="nav" aria-label="Sections"><a data-route href="/overview" id="navOverview">Overview</a><a data-route href="/action" id="navAction">Action</a><a data-route href="/target" id="navTarget">Target</a><a data-route href="/people" id="navPeople">People</a><a data-route href="/holdings" id="navHoldings">Holdings</a><a data-route href="/sectors" id="navSectors">Sectors</a><a data-route href="/history" id="navHistory">History</a></nav><div class="account"><div class="who"><strong id="sidebarName"></strong><span id="sidebarEmail"></span></div><button class="linkbtn" id="signOut" type="button">Sign out</button></div></div>
+<div class="topbar"><a class="brand" href="/overview" data-route>Holdings</a><select id="groupSwitch" class="group-switch" aria-label="Group"></select><nav class="nav" aria-label="Sections"><a data-route href="/overview" id="navOverview">Overview</a><a data-route href="/action" id="navAction">Action</a><a data-route href="/target" id="navTarget">Target</a><a data-route href="/people" id="navPeople">People</a><a data-route href="/holdings" id="navHoldings">Holdings</a><a data-route href="/sectors" id="navSectors">Sectors</a><a data-route href="/history" id="navHistory">History</a></nav><div class="account"><div class="who"><strong id="sidebarName"></strong><span id="sidebarEmail"></span></div><button class="linkbtn" id="signOut" type="button">Sign out</button></div></div>
 <div class="workspace">
 
 <section class="page" id="pageOverview"><div class="page-head" id="overview"><div><h1>Portfolio</h1><p class="sub" id="overviewSub">All people combined</p></div><div class="head-actions"><div class="statusline"><span class="dot" id="dot"></span><span id="status">Waiting for prices</span></div><button class="button secondary" id="exportBtn" type="button">Export</button><button class="button" id="addTop" type="button">Add holding</button></div></div>
 <section class="summary"><div class="sum"><div class="label">Invested</div><div class="value" id="invested">₹0.00</div><small id="investedNote">At average buy price</small></div><div class="sum"><div class="label">Current value</div><div class="value" id="current">₹0.00</div><small id="currentNote">Add holdings to begin</small></div><div class="sum"><div class="label">Today's change</div><div class="value" id="dayProfit">₹0.00</div><small id="dayProfitPct">Compared with previous close</small></div><div class="sum"><div class="label">Total P&amp;L</div><div class="value" id="profit">₹0.00</div><small id="profitPct">Since purchase</small></div></section>
-<section class="movers" id="moversWrap"><div><div class="sec-head"><h2>Top gainers today</h2><span class="note">Top 10 by % change</span></div><div class="mhead"><span>Stock</span><span>Price</span><span><span class="h-long">Change</span><span class="h-short">Chg</span></span><span><span class="h-long">Change %</span><span class="h-short">%</span></span></div><div id="gainersBody"></div></div><div><div class="sec-head"><h2>Top losers today</h2><span class="note">Top 10 by % change</span></div><div class="mhead"><span>Stock</span><span>Price</span><span><span class="h-long">Change</span><span class="h-short">Chg</span></span><span><span class="h-long">Change %</span><span class="h-short">%</span></span></div><div id="losersBody"></div></div></section>
 <div class="sec-head"><h2>People</h2><a class="linkbtn" data-route href="/people">See all</a></div>
 <div class="phead"><span>Person</span><span>Holdings</span><span>Invested</span><span>Current value</span><span>Today</span><span>Total P&amp;L</span></div>
 <div id="overviewPeople"></div>
-<div class="sec-head"><h2>Portfolio value</h2><span class="note">One sample per trading day while the app is open</span></div>
-<p class="section-note" id="chartNote">Daily values begin when the app is open during market hours and all holdings have prices.</p>
-<div class="chart-wrap"><canvas id="valueChart" role="img" aria-label="Portfolio value over time"></canvas></div>
+<div class="sec-head"><h2>Portfolio value</h2><span class="note">Value, cost and profit or loss</span></div>
+<div class="chart-head" id="chartHead"></div>
+<p class="section-note" id="chartNote">One point per trading day, recorded while the app is open. Value is what the holdings were worth that day; cost is what they were bought for, and profit or loss is the gap between the two lines.</p>
+<div class="chart-wrap" id="chartWrap"><svg id="valueChart" role="img" aria-label="Portfolio value and profit or loss over time"></svg><div class="chart-tip" id="chartTip" hidden></div></div>
+<div class="chart-filters">
+<div class="chip-row" id="chartRanges" role="group" aria-label="Time range"></div>
+<div class="chart-scope"><span class="scope-label">Chart shows</span><div class="chip-row" id="chartGroups" role="group" aria-label="Group"></div></div>
+</div>
+
+<section class="movers" id="moversWrap"><div><div class="sec-head"><h2>Top gainers today</h2><span class="note">Top 10 by % change</span></div><div class="mhead"><span>Stock</span><span>Price</span><span><span class="h-long">Change</span><span class="h-short">Chg</span></span><span><span class="h-long">Change %</span><span class="h-short">%</span></span></div><div id="gainersBody"></div></div><div><div class="sec-head"><h2>Top losers today</h2><span class="note">Top 10 by % change</span></div><div class="mhead"><span>Stock</span><span>Price</span><span><span class="h-long">Change</span><span class="h-short">Chg</span></span><span><span class="h-long">Change %</span><span class="h-short">%</span></span></div><div id="losersBody"></div></div></section>
+<div class="sec-head"><h2>Market movers today</h2><span class="note" id="marketMoversNote">Top 5 gainers and losers</span></div>
+<section class="movers" id="marketMoversWrap"><div><div class="mhead"><span>Top 5 gainers</span><span>Price</span><span><span class="h-long">Change</span><span class="h-short">Chg</span></span><span><span class="h-long">Change %</span><span class="h-short">%</span></span></div><div id="marketGainers"></div></div><div><div class="mhead"><span>Top 5 losers</span><span>Price</span><span><span class="h-long">Change</span><span class="h-short">Chg</span></span><span><span class="h-long">Change %</span><span class="h-short">%</span></span></div><div id="marketLosers"></div></div></section>
+<p class="section-note" id="marketMoversFoot">The whole market, not your holdings.</p>
+
+<div class="sec-head"><h2>5 shares for the future</h2><span class="note" id="picksNote">Rebuilt daily</span></div>
+<p class="section-note" id="picksIntro"></p>
+<div id="picksBody"></div>
+<div id="picksMethod"></div>
 </section>
 
 <section class="page" id="pageAction" hidden><div class="page-head"><div><h1>Action</h1><p class="sub">What to do with each holding, built from the research below.</p></div><div class="head-actions"><button class="button secondary" id="researchRefresh" type="button">Refresh research</button></div></div>
@@ -272,7 +339,7 @@ body.signed-out .bottom-nav{display:none!important}
 <p class="notice" id="targetMethod">How these are built: the 1-year target is the mean of the analyst consensus on Yahoo Finance, with the number of analysts shown on each row. The 2 to 5 year columns compound that same target at the growth rate shown, so they are projections, not analyst figures. "On track" compares today's price with the line from here to the target. Headlines, order books and deal wins are not in this feed yet, so no target rests on them. Research is cached for six hours; prices refresh every minute while the market is open.</p>
 </section>
 
-<section class="page" id="pagePeople" hidden><div class="page-head"><div><h1>People</h1><p class="sub">Each person keeps their own holdings, buy prices and sell history.</p></div><div class="head-actions"><button class="button" id="addPerson" type="button">Add person</button></div></div>
+<section class="page" id="pagePeople" hidden><div class="page-head"><div><h1>People</h1><p class="sub">Each person keeps their own holdings, buy prices and sell history.</p></div><div class="head-actions"><button class="button secondary" id="addGroupBtn" type="button">New group</button><button class="button" id="addPerson" type="button">Add person</button></div></div>
 <div class="phead"><span>Person</span><span>Holdings</span><span>Invested</span><span>Current value</span><span>Today</span><span>Total P&amp;L</span></div>
 <div id="personRows"></div></section>
 
@@ -301,6 +368,8 @@ body.signed-out .bottom-nav{display:none!important}
 </main>
 <nav class="bottom-nav" aria-label="Portfolio sections"><a data-route href="/overview" id="bnavOverview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg><span>Overview</span></a><a data-route href="/people" id="bnavPeople"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.1"/><path d="M3.6 19c.6-3 2.8-4.6 5.4-4.6S13.8 16 14.4 19"/><circle cx="17" cy="9.2" r="2.3"/><path d="M15.7 14.7c2.2.2 3.6 1.7 4.1 4.3"/></svg><span>People</span></a><a data-route href="/holdings" id="bnavHoldings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg><span>Holdings</span></a><a data-route href="/sectors" id="bnavSectors"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9h-9V3z"/></svg><span>Sectors</span></a><a data-route href="/history" id="bnavHistory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h9"/></svg><span>History</span></a><button type="button" id="bnavLogout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 12H4M8 8l-4 4 4 4M14 4h5v16h-5"/></svg><span>Sign out</span></button></nav>
 
+<dialog id="groupDialog"><form method="dialog" id="groupForm"><div class="modal-head"><h2>Which group?</h2></div><div class="modal-body"><p class="section-note">Everything in the app follows the group you open. Switch any time from the group menu at the top.</p><div id="groupChoices" class="group-choices"></div><p id="groupError" class="form-error" role="alert"></p></div></form></dialog>
+<dialog id="newGroupDialog"><form id="newGroupForm"><div class="modal-head"><h2>New group</h2><button class="close" type="button" id="newGroupClose" aria-label="Close">×</button></div><div class="modal-body"><div class="field"><label for="newGroupName">Group name</label><input id="newGroupName" type="text" maxlength="40" placeholder="e.g. Wife" required></div><p id="newGroupError" class="form-error" role="alert"></p></div><div class="modal-actions"><button class="button secondary" type="button" id="newGroupCancel">Cancel</button><button class="button" type="submit" id="newGroupSave">Create group</button></div></form></dialog>
 <dialog id="importDialog"><form id="importForm"><div class="modal-head"><h2>Import holdings</h2><button class="close" type="button" id="importClose" aria-label="Close">×</button></div><div class="modal-body"><div class="field"><label for="importPerson">Person</label><select id="importPerson" required></select></div><div class="field"><label for="importFile">Holdings file</label><input id="importFile" type="file" accept=".csv,.xlsx,.xls"><div class="hint">CSV or Excel file downloaded from Angel One or Zerodha. The columns are detected automatically.</div></div><div class="field" id="importPasswordField" hidden><label for="importPassword">File password</label><input id="importPassword" type="password" autocomplete="off"><div class="hint">Only used to open this file. It is never saved.</div><button class="button secondary" type="button" id="importUnlock" style="margin-top:9px">Open file</button></div><div id="importMapping" hidden><p class="section-note" style="margin-bottom:10px">Pick the columns yourself if the file was not recognised.</p><div class="field"><label for="mapSymbol">Symbol</label><select id="mapSymbol"></select></div><div class="field"><label for="mapQuantity">Quantity</label><select id="mapQuantity"></select></div><div class="field"><label for="mapPrice">Average price</label><select id="mapPrice"></select></div><div class="field"><label for="mapExchange">Exchange (optional)</label><select id="mapExchange"></select></div><button class="button secondary" type="button" id="mapApply">Use these columns</button></div><div id="importPreview" class="section-note">Choose the file you downloaded from your broker.</div><button class="linkbtn" type="button" id="importChangeColumns" hidden style="margin-top:6px">Change columns</button><div id="importList"></div><p id="importError" class="form-error" role="alert"></p></div><div class="modal-actions"><button class="button secondary" type="button" id="importCancel">Cancel</button><button class="button" type="submit" id="importSave" disabled>Import holdings</button></div></form></dialog>
 <dialog id="personDialog"><form id="personForm"><div class="modal-head"><h2 id="personDialogTitle">Add person</h2><button class="close" type="button" id="personClose" aria-label="Close">×</button></div><div class="modal-body"><div class="field"><label for="personName">Name</label><input id="personName" type="text" maxlength="60" placeholder="e.g. Mother" required></div><p id="personError" class="form-error" role="alert"></p></div><div class="modal-actions"><button class="button secondary" type="button" id="personCancel">Cancel</button><button class="button" type="submit" id="personSave">Add person</button></div></form></dialog>
 <dialog id="editor"><form method="dialog" id="form"><div class="modal-head"><h2 id="formTitle">Add holding</h2><button class="close" type="button" id="close" aria-label="Close">×</button></div><div class="modal-body"><div class="field"><label for="holdingPerson">Person</label><select id="holdingPerson" required></select></div><div class="field"><label for="stockSearch">Stock</label><input id="stockSearch" name="stockSearch" placeholder="Search NSE or BSE company or ticker" autocomplete="off" required><div id="stockResults" class="stock-results" role="listbox"></div><div id="selectedStock" class="selected-stock" hidden></div><div class="hint">Select a stock from the results before saving.</div></div><div class="field"><label for="quantity">Quantity</label><input id="quantity" name="quantity" type="number" min="0.000001" step="any" inputmode="decimal" placeholder="e.g. 10" required></div><div class="field"><label for="buyPrice">Average buy price per share (₹)</label><input id="buyPrice" name="buyPrice" type="number" min="0.01" step="any" inputmode="decimal" placeholder="e.g. 2500" required></div><div id="formError" class="form-error" role="alert"></div></div><div class="modal-actions"><button class="button secondary" type="button" id="cancel">Cancel</button><button class="button" type="submit" id="save">Save holding</button></div></form></dialog>

@@ -10,6 +10,9 @@ const lakh=n=>{const v=Number(n)||0;return v>=10000000?`₹${(v/10000000).toFixe
 let members=[],holdings=[],quotes={},sales=[],sectors={},snapshots=[];
 let groups=[],currentGroupId='',allMembers=[],allHoldings=[],allSales=[],allSnapshots=[];
 let salesError='',snapshotError='';let sellIndex=null;let loading=false;let lastUpdate=null;let editing=null;let timer;let selectedStock=null,searchSeq=0,searchTimer;
+let marketMovers=null,moversState='idle',moversError='';
+let picks=null,picksState='idle',picksError='';
+let chartRange='1y',chartScope='',chartResize;
 let pendingHoldingAfterPerson=false;
 const $=id=>document.getElementById(id);
 function explain(error){return error?.message || 'Something went wrong. Try again.'}
@@ -64,12 +67,12 @@ async function loadHoldings(){
  allMembers=(data.members||[]).map(m=>({id:m.id,name:m.name,groupId:m.groupId||''}));
  allHoldings=(data.holdings||[]).map(row=>({id:row.id,memberId:row.memberId,symbol:row.symbol,name:row.name||'',quantity:Number(row.quantity),buyPrice:Number(row.buyPrice)}));
  allSales=(data.sales||[]).map(x=>({id:x.id,memberId:x.memberId,symbol:x.symbol,quantity:Number(x.quantity),buy_price:Number(x.buy_price),sell_price:Number(x.sell_price),sold_at:x.sold_at}));
- allSnapshots=(data.snapshots||[]).map(x=>({market_day:x.day,value:Number(x.value),groupId:x.groupId||''}));
+ allSnapshots=(data.snapshots||[]).map(x=>({market_day:x.day,value:Number(x.value),invested:Number.isFinite(Number(x.invested))&&Number(x.invested)>0?Number(x.invested):null,groupId:x.groupId||''}));
  scopeToGroup();
  salesError='';snapshotError='';quotes={};lastUpdate=null;
  fillGroupSwitch();
  if(groups.length>1&&!savedGroup())pickGroup();
- await loadSectors();render();refresh();loadResearch();
+ await loadSectors();render();refresh();loadResearch();loadMarketMovers();loadPicks();
 }
 async function showSession(signedIn,account){
  authEpoch++;user=signedIn?(account||{name:'',email:''}):null;members=[];holdings=[];quotes={};sales=[];sectors={};snapshots=[];lastUpdate=null;
@@ -128,6 +131,7 @@ function scopeToGroup(){
   const saved=savedGroup();
   currentGroupId=groups.some(g=>g.id===saved)?saved:groups[0].id;
  }
+ chartScope='';
  members=allMembers.filter(m=>m.groupId===currentGroupId);
  const ids=new Set(members.map(m=>m.id));
  holdings=allHoldings.filter(h=>ids.has(h.memberId));
@@ -382,22 +386,211 @@ function renderSectors(){
   row.append(label,amounts,share);root.append(row);
  }
 }
-function drawChart(){
- const canvas=$('valueChart'),note=$('chartNote');if(!canvas)return;
- const points=snapshots.map(x=>({date:x.market_day,value:Number(x.value)})).filter(x=>Number.isFinite(x.value));
- note.textContent=snapshotError||(points.length?'Recorded daily values. Each is a sample when this app was open during market hours, not a closing price or trade-adjusted return.':'Daily values begin when the app is open during market hours and all holdings have prices.');
- const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height)return;
- const scale=devicePixelRatio||1;canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale);
- const ctx=canvas.getContext('2d');ctx.scale(scale,scale);ctx.clearRect(0,0,width,height);
- if(!points.length){ctx.fillStyle='#80868b';ctx.font='12px Inter, sans-serif';ctx.fillText('No recorded values yet',2,height/2);return}
- const values=points.map(x=>x.value),min=Math.min(...values),max=Math.max(...values),range=max-min||Math.max(max*.02,1),pad=6;
- ctx.strokeStyle='#dadce0';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(0,height-pad);ctx.lineTo(width,height-pad);ctx.stroke();
- ctx.strokeStyle='#1a73e8';ctx.lineWidth=1.6;ctx.lineJoin='round';ctx.beginPath();
- points.forEach((x,i)=>{const px=points.length===1?width/2:i/(points.length-1)*(width-4)+2,py=pad+(height-2*pad)*(1-(x.value-min)/range);if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py)});
- ctx.stroke();
- ctx.fillStyle='#80868b';ctx.font='10px Inter, sans-serif';ctx.fillText(points[0].date,2,height-1);
- if(points.length>1){const label=points.at(-1).date;ctx.fillText(label,width-ctx.measureText(label).width-2,height-1)}
+// ---------- portfolio value chart ----------
+const RANGES=[['1m','1M',31],['3m','3M',92],['6m','6M',183],['1y','1Y',366],['all','All',0]];
+const SVGNS='http://www.w3.org/2000/svg';
+function svgEl(name,attrs){const el=document.createElementNS(SVGNS,name);for(const key in attrs)el.setAttribute(key,attrs[key]);return el}
+function shortDay(day){const d=new Date(day+'T00:00:00');return d.toLocaleDateString('en-IN',{day:'numeric',month:'short'})}
+function longDay(day){const d=new Date(day+'T00:00:00');return d.toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'})}
+
+// One row per trading day for the chosen scope: value, cost, and the profit or
+// loss between them. Days recorded before the cost was stored inherit the
+// nearest stored cost so the line stays continuous.
+function chartRows(){
+ const scope=chartScope||currentGroupId;
+ const source=scope==='all'?allSnapshots:allSnapshots.filter(s=>(s.groupId||'')===scope);
+ const byDay=new Map();
+ for(const s of source){
+  const day=s.market_day||s.day;if(!day)continue;
+  const value=Number(s.value);if(!Number.isFinite(value))continue;
+  const invested=Number(s.invested);
+  const entry=byDay.get(day)||{day,value:0,invested:0,hasInvested:false};
+  entry.value+=value;
+  if(Number.isFinite(invested)&&invested>0){entry.invested+=invested;entry.hasInvested=true}
+  byDay.set(day,entry);
+ }
+ const rows=[...byDay.values()].sort((a,b)=>a.day.localeCompare(b.day));
+ const fallback=(rows.find(r=>r.hasInvested)||{}).invested;
+ let carried=null;
+ for(const row of rows){
+  if(row.hasInvested)carried=row.invested;else row.invested=carried;
+ }
+ for(const row of rows)if(!Number.isFinite(row.invested))row.invested=Number.isFinite(fallback)?fallback:null;
+ return rows;
 }
+function sliceRange(rows,days){
+ if(!days||rows.length<2)return rows;
+ const last=new Date(rows[rows.length-1].day+'T00:00:00');
+ const from=new Date(last);from.setDate(from.getDate()-days);
+ const kept=rows.filter(row=>new Date(row.day+'T00:00:00')>=from);
+ return kept.length>1?kept:rows.slice(-2);
+}
+function renderChartFilters(){
+ const groupRoot=$('chartGroups');
+ if(groupRoot){
+  groupRoot.replaceChildren();
+  const options=[{id:'all',name:'All groups'}].concat(groups.map(g=>({id:g.id,name:g.name})));
+  const active=chartScope||currentGroupId;
+  if(options.length<2){groupRoot.hidden=true}else{
+   groupRoot.hidden=false;
+   for(const option of options){
+    const button=document.createElement('button');
+    button.type='button';button.className='chip'+(option.id===active?' on':'');
+    button.textContent=option.name;button.setAttribute('aria-pressed',option.id===active?'true':'false');
+    button.onclick=()=>{
+     if(option.id==='all'){chartScope='all';renderChartFilters();drawValueChart();return}
+     if(option.id!==currentGroupId){
+      currentGroupId=option.id;saveGroup(option.id);quotes={};researchState='idle';for(const key of Object.keys(research))delete research[key];
+      scopeToGroup();fillGroupSwitch();chartScope=option.id;render();refresh();loadResearch();return;
+     }
+     chartScope=option.id;renderChartFilters();drawValueChart();
+    };
+    groupRoot.append(button);
+   }
+  }
+ }
+ const rangeRoot=$('chartRanges');
+ if(rangeRoot){
+  rangeRoot.replaceChildren();
+  for(const [key,label,days] of RANGES){
+   const button=document.createElement('button');
+   button.type='button';button.className='chip'+(key===chartRange?' on':'');
+   button.textContent=label;button.setAttribute('aria-pressed',key===chartRange?'true':'false');
+   button.onclick=()=>{chartRange=key;renderChartFilters();drawValueChart()};
+   rangeRoot.append(button);
+  }
+ }
+}
+function tipLine(label,value,className){
+ const row=document.createElement('div');
+ if(className)row.className=className;
+ const key=document.createElement('span');key.textContent=label;
+ const val=document.createElement('b');val.textContent=value;
+ row.append(key,val);return row;
+}
+function drawValueChart(){
+ const host=$('valueChart'),note=$('chartNote'),head=$('chartHead'),tip=$('chartTip');
+ if(!host)return;
+ const all=chartRows();
+ const days=(RANGES.find(r=>r[0]===chartRange)||RANGES[3])[2];
+ const rows=sliceRange(all,days);
+ if(note){
+  const scope=chartScope||currentGroupId;
+  const scopeName=scope==='all'?'all groups':(groups.find(g=>g.id===scope)||{}).name||'this group';
+  note.textContent=snapshotError||(all.length?'One point per trading day, recorded while the app is open, for '+scopeName+'. Value is what the holdings were worth that day; cost is what they were bought for, and profit or loss is the gap between the two lines.':'Value history starts once the app has been open during market hours with every holding priced. Nothing is invented to fill the gap.');
+ }
+ if(head)head.replaceChildren();
+ host.replaceChildren();
+ if(rows.length<2){
+  const empty=svgEl('text',{x:6,y:40,fill:'#80868b','font-size':12,'font-family':'Inter,sans-serif'});
+  empty.textContent=all.length?'Not enough recorded days for this range yet.':'No recorded values yet.';
+  host.append(empty);
+  host.setAttribute('viewBox','0 0 640 80');host.setAttribute('height','80');
+  if(tip)tip.hidden=true;
+  return;
+ }
+ const width=Math.max(280,host.clientWidth||host.parentElement.clientWidth||640);
+ const height=width<520?210:280;
+ host.setAttribute('viewBox',`0 0 ${width} ${height}`);
+ host.setAttribute('width',width);host.setAttribute('height',height);
+ const pad={l:8,r:8,t:14,b:22};
+ const first=rows[0],last=rows[rows.length-1];
+ const values=rows.map(r=>r.value);
+ const costs=rows.map(r=>r.invested).filter(Number.isFinite);
+ const min=Math.min(...values,...(costs.length?costs:[Infinity]));
+ const max=Math.max(...values,...(costs.length?costs:[-Infinity]));
+ const span=(max-min)||Math.max(max*0.02,1);
+ const lo=min-span*0.10,hi=max+span*0.10;
+ const x=index=>pad.l+(rows.length===1?0:index/(rows.length-1))*(width-pad.l-pad.r);
+ const y=value=>pad.t+(1-(value-lo)/(hi-lo))*(height-pad.t-pad.b);
+ const plNow=Number.isFinite(last.invested)?last.value-last.invested:null;
+ if(head){
+  const left=document.createElement('div');left.className='chart-now';
+  const big=document.createElement('span');big.className='chart-big';big.textContent=fmt.format(last.value);
+  const delta=document.createElement('span');delta.className='chart-delta '+(plNow>0?'positive':plNow<0?'negative':'');
+  delta.textContent=plNow===null?'':`${money(plNow)} (${pct(last.invested?plNow/last.invested*100:0)}) since purchase`;
+  left.append(big,delta);
+  const right=document.createElement('div');right.className='chart-meta';
+  const period=last.value-first.value;
+  right.textContent=`${longDay(first.day)} → ${longDay(last.day)} · ${money(period)} (${pct(first.value?period/first.value*100:0)})`;
+  head.append(left,right);
+ }
+ const grid=svgEl('g',{});
+ for(let k=0;k<=3;k++){
+  const value=lo+(hi-lo)*k/3,gy=y(value);
+  grid.append(svgEl('line',{x1:pad.l,x2:width-pad.r,y1:gy,y2:gy,stroke:'#eceff1','stroke-width':1}));
+  const label=svgEl('text',{x:pad.l+2,y:gy-4,fill:'#9aa0a6','font-size':10,'font-family':'Inter,sans-serif'});
+  label.textContent=lakh(value);grid.append(label);
+ }
+ host.append(grid);
+ // profit/loss band between the two lines
+ const band=svgEl('g',{});
+ for(let i=0;i<rows.length-1;i++){
+  const a=rows[i],b=rows[i+1];
+  if(!Number.isFinite(a.invested)||!Number.isFinite(b.invested))continue;
+  const gap=((a.value-a.invested)+(b.value-b.invested))/2;
+  band.append(svgEl('path',{
+   d:`M${x(i)},${y(a.value)} L${x(i+1)},${y(b.value)} L${x(i+1)},${y(b.invested)} L${x(i)},${y(a.invested)} Z`,
+   fill:gap>=0?'rgba(19,115,51,.16)':'rgba(197,34,31,.14)'
+  }));
+ }
+ host.append(band);
+ // area under the value line
+ const valuePath=rows.map((row,i)=>`${i?'L':'M'}${x(i)},${y(row.value)}`).join(' ');
+ const gradient=svgEl('linearGradient',{id:'valueFill',x1:0,y1:0,x2:0,y2:1});
+ gradient.append(svgEl('stop',{offset:'0%','stop-color':'#1a73e8','stop-opacity':'0.16'}));
+ gradient.append(svgEl('stop',{offset:'100%','stop-color':'#1a73e8','stop-opacity':'0'}));
+ const defs=svgEl('defs',{});defs.append(gradient);host.append(defs);
+ host.append(svgEl('path',{d:`${valuePath} L${x(rows.length-1)},${height-pad.b} L${x(0)},${height-pad.b} Z`,fill:'url(#valueFill)',stroke:'none'}));
+ // cost line, then the value line on top
+ const costRows=rows.map((row,i)=>Number.isFinite(row.invested)?`${i?'L':'M'}${x(i)},${y(row.invested)}`:'').filter(Boolean).join(' ');
+ if(costRows)host.append(svgEl('path',{d:costRows,fill:'none',stroke:'#9aa0a6','stroke-width':1.4,'stroke-dasharray':'4 3'}));
+ host.append(svgEl('path',{d:valuePath,fill:'none',stroke:'#1a73e8','stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round'}));
+ host.append(svgEl('circle',{cx:x(rows.length-1),cy:y(last.value),r:3.2,fill:'#1a73e8',stroke:'#fff','stroke-width':1.5}));
+ // date labels
+ const ticks=[0,Math.floor((rows.length-1)/2),rows.length-1].filter((value,index,list)=>list.indexOf(value)===index);
+ for(const index of ticks){
+  const label=svgEl('text',{x:x(index),y:height-6,fill:'#9aa0a6','font-size':10,'font-family':'Inter,sans-serif','text-anchor':index===0?'start':index===rows.length-1?'end':'middle'});
+  label.textContent=shortDay(rows[index].day);host.append(label);
+ }
+ // hover crosshair
+ const cross=svgEl('line',{x1:0,x2:0,y1:pad.t,y2:height-pad.b,stroke:'#5f6368','stroke-width':1,'stroke-dasharray':'3 3',opacity:0});
+ const dot=svgEl('circle',{r:3.4,fill:'#1a73e8',stroke:'#fff','stroke-width':1.5,opacity:0});
+ const dotCost=svgEl('circle',{r:3,fill:'#9aa0a6',stroke:'#fff','stroke-width':1.4,opacity:0});
+ host.append(cross,dot,dotCost);
+ const move=event=>{
+  const box=host.getBoundingClientRect();
+  const scale=width/box.width;
+  const px=(event.clientX-box.left)*scale;
+  const ratio=(px-pad.l)/Math.max(1,width-pad.l-pad.r);
+  const index=Math.max(0,Math.min(rows.length-1,Math.round(ratio*(rows.length-1))));
+  const row=rows[index];
+  cross.setAttribute('x1',x(index));cross.setAttribute('x2',x(index));cross.setAttribute('opacity','1');
+  dot.setAttribute('cx',x(index));dot.setAttribute('cy',y(row.value));dot.setAttribute('opacity','1');
+  if(Number.isFinite(row.invested)){dotCost.setAttribute('cx',x(index));dotCost.setAttribute('cy',y(row.invested));dotCost.setAttribute('opacity','1')}
+  else dotCost.setAttribute('opacity','0');
+  if(tip){
+   const gap=Number.isFinite(row.invested)?row.value-row.invested:null;
+   tip.replaceChildren();
+   const title=document.createElement('div');title.className='tip-date';title.textContent=longDay(row.day);
+   const line1=tipLine('Value',fmt.format(row.value));
+   const line2=tipLine('Cost',Number.isFinite(row.invested)?fmt.format(row.invested):'—');
+   const line3=tipLine('P&L',gap===null?'—':`${money(gap)} (${pct(row.invested?gap/row.invested*100:0)})`,gap>0?'positive':gap<0?'negative':'');
+   tip.append(title,line1,line2,line3);
+   tip.hidden=false;
+   const leftPx=Math.min(Math.max(x(index)/scale+14,6),box.width-150);
+   tip.style.left=leftPx+'px';
+   tip.style.top='10px';
+  }
+ };
+ const leave=()=>{cross.setAttribute('opacity','0');dot.setAttribute('opacity','0');dotCost.setAttribute('opacity','0');if(tip)tip.hidden=true};
+ host.onpointermove=move;
+ host.onpointerleave=leave;
+ host.setAttribute('role','img');
+ host.setAttribute('aria-label',`Portfolio value from ${longDay(first.day)} to ${longDay(last.day)}: ${fmt.format(last.value)}`);
+}
+window.addEventListener('resize',()=>{clearTimeout(chartResize);chartResize=setTimeout(drawValueChart,150)});
+
 function moverRows(){
  const map=new Map();
  for(const h of holdings){
@@ -435,6 +628,122 @@ function renderMovers(){
  paintMovers($('gainersBody'),rows.filter(r=>r.change>0).sort((a,b)=>b.change-a.change).slice(0,10),'No gainers today yet.');
  paintMovers($('losersBody'),rows.filter(r=>r.change<0).sort((a,b)=>a.change-b.change).slice(0,10),'No losers today yet.');
 }
+// ---------- market movers and the daily screen ----------
+function paintMarketMovers(root,list,tone){
+ if(!root)return;root.replaceChildren();
+ if(!list||!list.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='Nothing to show right now.';root.append(empty);return}
+ for(const entry of list){
+  const row=document.createElement('div');row.className='mrow';
+  const stock=document.createElement('div');stock.className='c-stock';
+  const name=document.createElement('span');name.className='stock-name';name.textContent=entry.name;
+  const sub=document.createElement('span');sub.className='stock-sub';
+  sub.textContent=`${baseSymbol(entry.symbol)} · ${entry.sector||'—'}`;
+  stock.append(name,sub);
+  const cls='num '+tone;
+  row.append(stock,cell(fmt.format(entry.price),'num'),cell(money(entry.change),cls),cell(pct(entry.changePct),cls));
+  root.append(row);
+ }
+}
+function renderMarketMovers(){
+ const wrap=$('marketMoversWrap'),note=$('marketMoversNote'),foot=$('marketMoversFoot');
+ if(!wrap)return;
+ if(moversState==='loading'&&!marketMovers){
+  wrap.dataset.state='loading';
+  paintMarketMovers($('marketGainers'),[],'');
+  paintMarketMovers($('marketLosers'),[],'');
+  if(note)note.textContent='Loading the market…';
+  return;
+ }
+ if(moversError&&!marketMovers){
+  paintMarketMovers($('marketGainers'),[],'');
+  paintMarketMovers($('marketLosers'),[],'');
+  if(note)note.textContent='Market data unavailable';
+  if(foot)foot.textContent=moversError;
+  return;
+ }
+ if(!marketMovers)return;
+ paintMarketMovers($('marketGainers'),marketMovers.gainers,'positive');
+ paintMarketMovers($('marketLosers'),marketMovers.losers,'negative');
+ if(note)note.textContent=`Top 5 gainers and losers · ${marketMovers.universe.label}`;
+ if(foot){
+  const breadth=marketMovers.breadth||{};
+  foot.textContent=`${breadth.up||0} of ${marketMovers.universe.count} stocks in the ${marketMovers.universe.label} are up today, ${breadth.down||0} down. Prices from Yahoo Finance, may be delayed; not the portfolio's own holdings.`;
+ }
+}
+function renderPicks(){
+ const root=$('picksBody'),note=$('picksNote'),intro=$('picksIntro'),method=$('picksMethod');
+ if(!root)return;
+ if(picksState==='loading'&&!picks){
+  root.replaceChildren();
+  const empty=document.createElement('div');empty.className='empty';empty.textContent='Building today\'s screen…';root.append(empty);
+  if(note)note.textContent='Rebuilt daily';
+  return;
+ }
+ if(picksError&&!picks){
+  root.replaceChildren();
+  const empty=document.createElement('div');empty.className='empty';empty.textContent=picksError;root.append(empty);
+  return;
+ }
+ if(!picks)return;
+ root.replaceChildren();
+ const day=picks.day?new Date(picks.day+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'}):'today';
+ if(note)note.textContent=`Screened ${day} · rebuilt daily`;
+ if(intro)intro.textContent=picks.note||'';
+ for(const pick of picks.picks||[]){
+  const card=document.createElement('div');card.className='pick';
+  const rank=document.createElement('div');rank.className='pick-rank';rank.textContent=String(pick.rank);
+  const main=document.createElement('div');main.className='pick-main';
+  const head=document.createElement('div');head.className='pick-head';
+  const name=document.createElement('span');name.className='stock-name';name.textContent=pick.name;
+  const badge=document.createElement('span');badge.className='exch';badge.textContent='NSE';
+  const sector=document.createElement('span');sector.className='pick-sector';sector.textContent=pick.sector;
+  head.append(name,badge,sector);
+  const why=document.createElement('ul');why.className='pick-why';
+  for(const reason of pick.why||[]){const item=document.createElement('li');item.textContent=reason;why.append(item)}
+  main.append(head,why);
+  const side=document.createElement('div');side.className='pick-side';
+  const price=document.createElement('div');price.className='pick-price';price.textContent=fmt.format(pick.price);
+  const chg=document.createElement('div');chg.className='pick-chg '+(pick.changePct>0?'positive':pick.changePct<0?'negative':'');chg.textContent=pct(pick.changePct||0)+' today';
+  side.append(price,chg);
+  const bits=[];
+  if(pick.factors){
+   if(Number.isFinite(pick.factors.forwardPE))bits.push(`Forward P/E ${pick.factors.forwardPE.toFixed(1)}`);
+   if(Number.isFinite(pick.factors.growthPct))bits.push(`EPS growth ${pct(pick.factors.growthPct)}`);
+   if(Number.isFinite(pick.factors.discountPct))bits.push(`${pick.factors.discountPct.toFixed(0)}% below its 52-week high`);
+  }
+  if(bits.length){const figs=document.createElement('div');figs.className='pick-figs';figs.textContent=bits.join(' · ');main.append(figs)}
+  card.append(rank,main,side);
+  root.append(card);
+ }
+ if(method){
+  method.replaceChildren();
+  const box=document.createElement('details');box.className='picks-method';
+  const caption=document.createElement('summary');caption.textContent='How these five are chosen, and how fresh the numbers are';box.append(caption);
+  for(const line of picks.method||[]){const para=document.createElement('p');para.textContent=line;box.append(para)}
+  method.append(box);
+ }
+}
+async function loadMarketMovers(){
+ if(moversState==='loading')return;
+ moversState='loading';moversError='';renderMarketMovers();
+ try{
+  const response=await fetch('/api/movers',{cache:'no-store'});
+  if(!response.ok)throw Error('Market movers HTTP '+response.status);
+  marketMovers=await response.json();moversState='done';
+ }catch(error){moversError=error.message||'Market data unavailable';moversState='error'}
+ renderMarketMovers();
+}
+async function loadPicks(){
+ if(picksState==='loading')return;
+ picksState='loading';picksError='';renderPicks();
+ try{
+  const response=await fetch('/api/picks',{cache:'no-store'});
+  if(!response.ok)throw Error('The daily screen is unavailable right now.');
+  picks=await response.json();picksState='done';
+ }catch(error){picksError=error.message||'The daily screen is unavailable right now.';picksState='error'}
+ renderPicks();
+}
+
 // ---------- research, action and target ----------
 const research={};
 let markets=[],researchAt=null,researchState='idle',researchError='';
@@ -652,14 +961,17 @@ function render(){
  const route=currentRoute();
  showPage(route.name);
  paintCards('',holdings);
- renderMovers();
  renderPeople();
+ renderChartFilters();
+ drawValueChart();
+ renderMovers();
+ renderMarketMovers();
+ renderPicks();
  renderHoldings();
  renderSectors();
  renderAction();
  renderTarget();
  renderSalesInto('saleRows','realizedTotal',sales);
- drawChart();
  if(route.name==='person')renderPerson(route);
 }
 
@@ -856,8 +1168,9 @@ async function recordSnapshot(){
  const day=istParts(new Date(latest[0].asOf)).day;
  if(day!==p.day||latest.some(q=>istParts(new Date(q.asOf)).day!==day)||epoch!==authEpoch)return;
  const value=holdings.reduce((sum,h)=>sum+h.quantity*quotes[h.symbol].price,0);
+ const invested=holdings.reduce((sum,h)=>sum+h.quantity*h.buyPrice,0);
  if(snapshots.some(x=>x.market_day===day))return;
- try{await api('/api/app',{method:'POST',body:JSON.stringify({action:'snapshot',day,value,groupId:currentGroupId})});if(epoch===authEpoch){snapshots.push({market_day:day,value,groupId:currentGroupId});drawChart()}}catch{}
+ try{await api('/api/app',{method:'POST',body:JSON.stringify({action:'snapshot',day,value,invested,groupId:currentGroupId})});if(epoch===authEpoch){snapshots.push({market_day:day,value,invested,groupId:currentGroupId});drawValueChart()}}catch{}
 }
 
 
@@ -1309,5 +1622,5 @@ if('serviceWorker' in navigator){
  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(navigator.serviceWorker.controller)askToReload()});
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&user&&marketOpen())refresh()});
-window.addEventListener('resize',()=>{if(user)drawChart()});
+window.addEventListener('resize',()=>{if(user)drawValueChart()});
 })();
