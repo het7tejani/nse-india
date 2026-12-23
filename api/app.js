@@ -183,24 +183,37 @@ async function loadUsers() {
 function portfolioShape(data) {
  const state = data && typeof data === 'object' ? data : {};
  const members = Array.isArray(state.members) ? state.members.filter(m => m && m.id) : [];
+ const groups = Array.isArray(state.groups) ? state.groups.filter(g => g && g.id) : [];
  const holdings = (Array.isArray(state.holdings) ? state.holdings : []).map(h => Object.assign({}, h, {
  memberId: members.some(m => m.id === h.memberId) ? h.memberId : ''
  }));
  const sales = (Array.isArray(state.sales) ? state.sales : []).map(s => Object.assign({}, s, {
  memberId: members.some(m => m.id === s.memberId) ? s.memberId : ''
  }));
+ // Groups arrived after the first portfolios were saved: every existing person
+ // belongs to one default group, so nothing is lost and nothing has to be moved.
+ if (!groups.length && members.length) {
+ groups.push({ id: 'group-personal', name: 'Personal', createdAt: new Date().toISOString() });
+ }
+ const groupIds = groups.map(g => g.id);
+ for (const member of members) {
+ if (!groupIds.includes(member.groupId)) member.groupId = groups.length ? groups[0].id : '';
+ }
  return {
- version: 3,
+ version: 4,
+ groups,
  members,
  holdings,
  sales,
- snapshots: Array.isArray(state.snapshots) ? state.snapshots : []
+ snapshots: (Array.isArray(state.snapshots) ? state.snapshots : []).map(s => Object.assign({}, s, {
+ groupId: groupIds.includes(s.groupId) ? s.groupId : (groups[0] ? groups[0].id : '')
+ }))
  };
 }
 
 // A new account starts completely empty: no people, no holdings, no history.
 function emptyPortfolio() {
- return { version: 3, members: [], holdings: [], sales: [], snapshots: [] };
+ return { version: 4, groups: [], members: [], holdings: [], sales: [], snapshots: [] };
 }
 
 function userPath(id) {
@@ -275,7 +288,8 @@ function publicUser(user) {
 
 function publicState(portfolio) {
  return {
- members: portfolio.members.map(m => ({ id: m.id, name: m.name, createdAt: m.createdAt })),
+ groups: portfolio.groups.map(g => ({ id: g.id, name: g.name, createdAt: g.createdAt })),
+ members: portfolio.members.map(m => ({ id: m.id, name: m.name, groupId: m.groupId || '', createdAt: m.createdAt })),
  holdings: portfolio.holdings.map(h => ({ id: h.id, memberId: h.memberId, symbol: h.symbol, name: h.name || '', exchange: /\.BO$/i.test(String(h.symbol)) ? 'BSE' : 'NSE', quantity: h.quantity, buyPrice: h.buyPrice, createdAt: h.createdAt })),
  sales: portfolio.sales.slice().sort((a, b) => String(b.sold_at).localeCompare(String(a.sold_at))),
  snapshots: portfolio.snapshots.slice().sort((a, b) => String(a.day).localeCompare(String(b.day)))
@@ -440,11 +454,44 @@ module.exports = async (req, res) => {
  const members = portfolio.members;
  const memberById = id => members.find(m => m.id === String(id || ''));
 
+ if (action === 'addGroup') {
+ const name = cleanName(body.name);
+ if (!name) throw bad('Enter a name for this group.');
+ if (portfolio.groups.some(g => g.name.toLowerCase() === name.toLowerCase())) throw bad('That group already exists.', 409);
+ const group = { id: crypto.randomUUID(), name, createdAt: new Date().toISOString() };
+ portfolio.groups.push(group);
+ message = 'portfolio: add group ' + name;
+ portfolio.createdGroupId = group.id;
+ return portfolio;
+ }
+
+ if (action === 'renameGroup') {
+ const group = portfolio.groups.find(g => g.id === String(body.groupId || ''));
+ if (!group) throw bad('That group no longer exists.', 404);
+ const name = cleanName(body.name);
+ if (!name) throw bad('Enter a name for this group.');
+ group.name = name;
+ message = 'portfolio: rename group ' + name;
+ return portfolio;
+ }
+
+ if (action === 'deleteGroup') {
+ const group = portfolio.groups.find(g => g.id === String(body.groupId || ''));
+ if (!group) throw bad('That group no longer exists.', 404);
+ if (portfolio.groups.length < 2) throw bad('Keep at least one group.');
+ if (portfolio.members.some(m => m.groupId === group.id)) throw bad('Move or delete the people in this group first.');
+ portfolio.groups = portfolio.groups.filter(g => g.id !== group.id);
+ message = 'portfolio: delete group ' + group.name;
+ return portfolio;
+ }
+
  if (action === 'addMember') {
  const name = cleanName(body.name);
  if (!name) throw bad('Enter a name for this person.');
+ const groupId = String(body.groupId || '');
+ if (!portfolio.groups.some(g => g.id === groupId)) throw bad('Choose which group this person belongs to.');
  if (members.some(m => m.name.toLowerCase() === name.toLowerCase())) throw bad('That person is already in your portfolio.', 409);
- members.push({ id: crypto.randomUUID(), name, createdAt: new Date().toISOString() });
+ members.push({ id: crypto.randomUUID(), name, groupId, createdAt: new Date().toISOString() });
  message = 'portfolio: add person ' + name;
  return portfolio;
  }
@@ -556,9 +603,10 @@ module.exports = async (req, res) => {
  if (action === 'snapshot') {
  const day = String(body.day || '');
  const value = positive(body.value);
+ const groupId = String(body.groupId || '');
  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !value) throw bad('Invalid snapshot.');
- if (portfolio.snapshots.some(s => s.day === day)) return portfolio;
- portfolio.snapshots.push({ day, value });
+ if (portfolio.snapshots.some(s => s.day === day && (s.groupId || '') === groupId)) return portfolio;
+ portfolio.snapshots.push({ day, value, groupId });
  if (portfolio.snapshots.length > 800) portfolio.snapshots = portfolio.snapshots.slice(-800);
  message = 'portfolio: record value for ' + day;
  return portfolio;
@@ -569,6 +617,7 @@ module.exports = async (req, res) => {
 
  const response = publicState(next);
  if (next && next.imported) { response.imported = next.imported; delete next.imported; }
+ if (next && next.createdGroupId) { response.createdGroupId = next.createdGroupId; delete next.createdGroupId; }
  return res.status(200).json(response);
  } catch (error) {
  return res.status(error.status || 500).json({ error: error.message || 'Something went wrong', code: error.code });
